@@ -1,0 +1,234 @@
+{
+  "id": "pattern-grid",
+  "name": "Pattern Grid",
+  "version": "0.1.4",
+  "description": "Creates honeycomb, square, triangle, circle, polygon, slot, quatrefoil, Kumiko, ice ray, and Voronoi cell grids directly on cylindrical, circular arc, conical, spherical, lofted/spline, and flat faces.",
+  "capabilities": ["commands@0.2"],
+  "runtime": {
+    "module": "pattern-grid.wasm",
+    "commands": [
+      "browser.visibility",
+      "inspect.classify_points",
+      "model.edges",
+      "model.faces",
+      "plugin.preview",
+      "sketch.circle.center",
+      "sketch.create",
+      "sketch.finish",
+      "sketch.insert_dxf",
+      "sketch.line",
+      "sketch.pattern.rectangular",
+      "sketch.polygon.circumscribed",
+      "sketch.slot.center_to_center",
+      "solid.emboss",
+      "solid.extrude",
+      "solid.pattern.circular",
+      "timeline.group"
+    ],
+    "permissions": {
+      "command_groups": ["file"]
+    },
+    "entries": [
+      {
+        "name": "apply",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "Pattern Grid",
+          "description": "Preview may be sampled; OK for full grid.",
+          "x-solidcraft-icon": "icons/pattern-grid.svg",
+          "x-solidcraft-field-order": "declared",
+          "required": ["faces"],
+          "properties": {
+            "faces": {
+              "type": "array",
+              "title": "Target faces",
+              "description": "Select one or more curved, arc, cylindrical, conical, spherical, lofted, or flat faces.",
+              "minItems": 1,
+              "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
+            },
+            "mode": {
+              "type": "string",
+              "title": "Mode",
+              "default": "cut",
+              "description": "Cut recesses or through-holes into the surface, or raise cells outward as texture/grip.",
+              "oneOf": [
+                { "const": "cut", "title": "Cut (Deboss)" },
+                { "const": "raised", "title": "Raised (Emboss)" }
+              ]
+            },
+            "shape": {
+              "type": "string",
+              "title": "Cell shape",
+              "default": "hexagon",
+              "oneOf": [
+                { "const": "hexagon", "title": "Hexagon" },
+                { "const": "square", "title": "Square" },
+                { "const": "triangle", "title": "Triangle" },
+                { "const": "circle", "title": "Circle" },
+                { "const": "polygon", "title": "Polygon" },
+                { "const": "slot", "title": "Slot" },
+                { "const": "quatrefoil", "title": "Quatrefoil" },
+                { "const": "kumiko", "title": "Kumiko" },
+                { "const": "ice_ray", "title": "Ice Ray" },
+                { "const": "voronoi", "title": "Voronoi" }
+              ]
+            },
+            "dot_grid": {
+              "type": "string",
+              "title": "Layout",
+              "default": "hexagonal",
+              "oneOf": [
+                { "const": "hexagonal", "title": "Hexagonal" },
+                { "const": "square", "title": "Square" }
+              ],
+              "x-solidcraft-visible-when": { "field": "shape", "in": ["circle", "polygon", "slot", "quatrefoil"] }
+            },
+            "sides": {
+              "type": "integer",
+              "title": "Sides",
+              "default": 8,
+              "minimum": 3,
+              "maximum": 16,
+              "x-solidcraft-visible-when": { "field": "shape", "eq": "polygon" }
+            },
+            "slot_ratio": {
+              "type": "number",
+              "title": "Slot ratio",
+              "description": "Total slot length divided by slot width.",
+              "default": 2.5,
+              "minimum": 1.2,
+              "maximum": 8.0,
+              "x-solidcraft-visible-when": { "field": "shape", "eq": "slot" }
+            },
+            "seed": {
+              "type": "integer",
+              "title": "Seed",
+              "default": 0,
+              "minimum": -1000000,
+              "maximum": 1000000,
+              "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
+            },
+            "irregularity": {
+              "type": "number",
+              "title": "Irregularity",
+              "description": "0 = regular honeycomb, 1 = maximum organic randomness.",
+              "default": 0.7,
+              "minimum": 0,
+              "maximum": 1,
+              "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
+            },
+            "size": {
+              "type": "number",
+              "title": "Cell size",
+              "description": "Inscribed diameter of each cell (or slot width).",
+              "default": 6,
+              "minimum": 0.4,
+              "maximum": 500,
+              "unit": "mm"
+            },
+            "web": {
+              "type": "number",
+              "title": "Web",
+              "description": "Wall width kept between neighbouring cells.",
+              "default": 1.5,
+              "minimum": 0.2,
+              "maximum": 200,
+              "unit": "mm"
+            },
+            "depth": {
+              "type": "number",
+              "title": "Depth",
+              "description": "Cut depth (set slightly larger than wall thickness for through-holes) or raised height.",
+              "default": 2,
+              "minimum": 0.05,
+              "maximum": 500,
+              "unit": "mm"
+            },
+            "clip": {
+              "type": "string",
+              "title": "Edge clip",
+              "description": "How cells crossing the face edge are handled: Snap cuts along grid lines, Free trims to the edge, Whole keeps only complete cells.",
+              "default": "snap",
+              "oneOf": [
+                { "const": "snap", "title": "Snap (Grid lines)" },
+                { "const": "free", "title": "Free (Trim to edge)" },
+                { "const": "whole", "title": "Whole cells only" }
+              ]
+            },
+            "margin": {
+              "type": "number",
+              "title": "Margin",
+              "description": "Minimum solid border kept between cells and the face edges.",
+              "default": 1.5,
+              "minimum": 0,
+              "maximum": 200,
+              "unit": "mm"
+            },
+            "advanced": {
+              "type": "boolean",
+              "title": "Advanced",
+              "description": "Show grid angle, 360° wrap, projection mode, cell cap, and timeline grouping.",
+              "default": false
+            },
+            "angle": {
+              "type": "number",
+              "title": "Grid angle",
+              "description": "Rotation of the lattice (e.g. 30° for flat-top hex, 45° for diamond).",
+              "default": 0,
+              "minimum": -360,
+              "maximum": 360,
+              "unit": "deg",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  { "field": "advanced", "eq": true },
+                  { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "polygon", "slot", "quatrefoil", "kumiko", "ice_ray"] }
+                ]
+              }
+            },
+            "seamless_wrap": {
+              "type": "boolean",
+              "title": "Seamless 360°",
+              "description": "On full cylinders, gently adjust circumferential spacing so cells meet evenly.",
+              "default": true,
+              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+            },
+            "projection": {
+              "type": "string",
+              "title": "Projection",
+              "default": "conformal",
+              "oneOf": [
+                { "const": "conformal", "title": "Conformal wrap" },
+                { "const": "straight", "title": "Straight cut" }
+              ],
+              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+            },
+            "max_cells": {
+              "type": "integer",
+              "title": "Max cells",
+              "default": 1000,
+              "minimum": 1,
+              "maximum": 2000,
+              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+            },
+            "group_timeline": {
+              "type": "boolean",
+              "title": "Group as S",
+              "default": true,
+              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+            }
+          }
+        },
+        "slots": [
+          { "kind": "ribbon", "name": "Model", "label": "Pattern Grid" },
+          { "kind": "ribbon", "name": "Surface", "label": "Pattern Grid" }
+        ]
+      }
+    ],
+    "limits": {
+      "fuel": 5000000000,
+      "memory_mib": 64,
+      "deadline_ms": 15000
+    }
+  }
+}
