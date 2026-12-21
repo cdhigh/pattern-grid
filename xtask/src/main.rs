@@ -2,10 +2,13 @@
 use std::{env, fs, path::Path, process::Command};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    env::set_current_dir(root)?;
+    let root = env::var_os("CARGO_MANIFEST_DIR")
+        .and_then(|dir| Path::new(&dir).parent().map(Path::to_path_buf))
+        .unwrap_or(env::current_dir()?);
+    env::set_current_dir(&root)?;
     let target = root.join("target");
-    let status = Command::new(env!("CARGO"))
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
         .args([
             "build",
             "--locked",
