@@ -149,10 +149,11 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
     let closed =
         edges.is_empty() || (boundary.is_empty() && i.face.area >= 4. * PI * r * r * 0.999999);
     if closed
-        && matches!(
-            spec.shape,
-            CellShape::Voronoi | CellShape::IceRay | CellShape::Kumiko
-        )
+        && ((spec.shape == CellShape::Circle && spec.dot_grid == DotGrid::Fibonacci)
+            || matches!(
+                spec.shape,
+                CellShape::Voronoi | CellShape::IceRay | CellShape::Kumiko | CellShape::Kagome
+            ))
     {
         plan.ops = Some(globe::layout(ctx, sphere, convex, p, &spec)?);
         return Ok(plan);

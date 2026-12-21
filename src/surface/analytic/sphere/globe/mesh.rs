@@ -26,10 +26,10 @@ pub(super) fn network(r: f64, spec: &GridSpec, cap: usize) -> Result<Vec<Polygon
         } else {
             1.
         };
-    let (min, area_per_cell) = if spec.shape == CellShape::Kumiko {
-        (12, 3_f64.sqrt() * 0.25)
-    } else {
-        (6, 3_f64.sqrt() * 0.5)
+    let (min, area_per_cell) = match spec.shape {
+        CellShape::Kumiko => (12, 3_f64.sqrt() * 0.25),
+        CellShape::Kagome => (8, 2. * 3_f64.sqrt() / 3.),
+        _ => (6, 3_f64.sqrt() * 0.5),
     };
     let nominal = (4. * PI / area_per_cell * (r / pitch).powi(2)).round() as usize;
     if cap < min {
@@ -59,6 +59,7 @@ pub(super) fn network(r: f64, spec: &GridSpec, cap: usize) -> Result<Vec<Polygon
             )
         }
         CellShape::Kumiko => kumiko(count, cap, angle),
+        CellShape::Kagome => kagome(count, cap, angle),
         _ => unreachable!(),
     };
     Ok(cells)
@@ -240,39 +241,34 @@ fn split_cells(
     cells
 }
 
-fn kumiko(target: usize, cap: usize, angle: f64) -> Vec<Polygon> {
-    // All faces share the same subdivision along their edges. A radial spoke
-    // goes from each triangle vertex to its center, as in the planar motif.
-    let points = if target < 18 || cap < 24 {
-        vec![[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]]
-    } else if target < 46 || cap < 60 {
-        directions().take(6).collect()
-    } else {
-        let phi = (1. + 5_f64.sqrt()) * 0.5;
-        [-1., 1.]
-            .into_iter()
-            .flat_map(|a| {
-                [-phi, phi]
-                    .into_iter()
-                    .flat_map(move |b| [[0., a, b], [b, 0., a], [a, b, 0.]])
-            })
-            .collect()
+fn platonic_vertices(solid: u8, angle: f64) -> Vec<Vec3> {
+    let raw = match solid {
+        0 => vec![[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]],
+        1 => directions().take(6).collect(),
+        _ => {
+            let phi = (1. + 5_f64.sqrt()) * 0.5;
+            [-1., 1.]
+                .into_iter()
+                .flat_map(|a| {
+                    [-phi, phi]
+                        .into_iter()
+                        .flat_map(move |b| [[0., a, b], [b, 0., a], [a, b, 0.]])
+                })
+                .collect()
+        }
     };
     let (s, c) = angle.sin_cos();
-    let points: Vec<_> = points
-        .into_iter()
+    raw.into_iter()
         .map(|[x, y, z]| norm3([c * x - s * y, s * x + c * y, z]).unwrap())
-        .collect();
-    let base = 6 * points.len() - 12;
-    let n = ((target as f64 / base as f64).sqrt().round() as usize)
-        .min(((cap / base) as f64).sqrt() as usize)
-        .max(1);
+        .collect()
+}
+
+fn geodesic_triangles(points: &[Vec3], n: usize, mut visit: impl FnMut([Vec3; 3])) {
     let edge = points[1..]
         .iter()
         .map(|&v| dist3(v, points[0]))
         .fold(2., f64::min);
     let touches = |a, b| (dist3(a, b) - edge).abs() < 1e-8;
-    let mut openings = Vec::with_capacity(base * n * n);
     for (i, &a) in points.iter().enumerate() {
         for (j, &b) in points
             .iter()
@@ -296,21 +292,86 @@ fn kumiko(target: usize, cap: usize, angle: f64) -> Vec<Polygon> {
                     ))
                     .unwrap()
                 };
-                let mut motif = |triangle: [Vec3; 3]| {
-                    let center = normal(&triangle);
-                    openings
-                        .extend((0..3).map(|k| vec![triangle[k], triangle[(k + 1) % 3], center]));
-                };
                 for u in 0..n {
                     for v in 0..n - u {
-                        motif([vertex(u, v), vertex(u + 1, v), vertex(u, v + 1)]);
+                        visit([vertex(u, v), vertex(u + 1, v), vertex(u, v + 1)]);
                         if u + v + 1 < n {
-                            motif([vertex(u + 1, v), vertex(u + 1, v + 1), vertex(u, v + 1)]);
+                            visit([vertex(u + 1, v), vertex(u + 1, v + 1), vertex(u, v + 1)]);
                         }
                     }
                 }
             }
         }
+    }
+}
+
+fn kumiko(target: usize, cap: usize, angle: f64) -> Vec<Polygon> {
+    // All faces share the same subdivision along their edges. A radial spoke
+    // goes from each triangle vertex to its center, as in the planar motif.
+    let solid = if target < 18 || cap < 24 {
+        0
+    } else if target < 46 || cap < 60 {
+        1
+    } else {
+        2
+    };
+    let points = platonic_vertices(solid, angle);
+    let base = 6 * points.len() - 12;
+    let n = ((target as f64 / base as f64).sqrt().round() as usize)
+        .min(((cap / base) as f64).sqrt() as usize)
+        .max(1);
+    let mut openings = Vec::with_capacity(base * n * n);
+    geodesic_triangles(&points, n, |triangle| {
+        let center = normal(&triangle);
+        openings.extend((0..3).map(|k| vec![triangle[k], triangle[(k + 1) % 3], center]));
+    });
+    openings
+}
+
+fn kagome(target: usize, cap: usize, angle: f64) -> Vec<Polygon> {
+    // Rectify a subdivided Platonic solid: each triangle yields one inner
+    // midpoint triangle and each geodesic vertex yields one surrounding polygon.
+    let solid = if target < 11 || cap < 14 {
+        0
+    } else if target < 23 || cap < 32 {
+        1
+    } else {
+        2
+    };
+    let points = platonic_vertices(solid, angle);
+    let base = 3 * points.len() - 6;
+    let n = (((target.saturating_sub(2)) as f64 / base as f64)
+        .sqrt()
+        .round() as usize)
+        .min((((cap.saturating_sub(2)) / base) as f64).sqrt() as usize)
+        .max(1);
+    let key = |p: Vec3| p.map(|x| (x * 1e7).round() as i64);
+    let mut midpoints = BTreeMap::<[i64; 3], Vec3>::new();
+    let mut around = BTreeMap::<[i64; 3], BTreeMap<[i64; 3], [i64; 3]>>::new();
+    let mut openings = Vec::with_capacity(base * n * n + 2);
+    geodesic_triangles(&points, n, |[a, b, c]| {
+        let mut mid = |u, v| {
+            let m = norm3(add3(u, v)).unwrap();
+            let k = key(m);
+            let p = *midpoints.entry(k).or_insert(m);
+            (k, p)
+        };
+        let (kab, mab) = mid(a, b);
+        let (kbc, mbc) = mid(b, c);
+        let (kca, mca) = mid(c, a);
+        openings.push(vec![mab, mbc, mca]);
+        around.entry(key(a)).or_default().insert(kab, kca);
+        around.entry(key(b)).or_default().insert(kbc, kab);
+        around.entry(key(c)).or_default().insert(kca, kbc);
+    });
+    for next in around.values() {
+        let mut cur = *next.keys().next().unwrap();
+        let mut poly = Vec::with_capacity(next.len());
+        for _ in 0..next.len() {
+            poly.push(midpoints[&cur]);
+            cur = next[&cur];
+        }
+        openings.push(poly);
     }
     openings
 }
@@ -321,8 +382,17 @@ mod tests {
 
     #[test]
     fn networks_close_at_every_shared_edge_including_ice_ray_t_junctions() {
-        for shape in [CellShape::Voronoi, CellShape::IceRay, CellShape::Kumiko] {
-            let min = if shape == CellShape::Kumiko { 12 } else { 6 };
+        for shape in [
+            CellShape::Voronoi,
+            CellShape::IceRay,
+            CellShape::Kumiko,
+            CellShape::Kagome,
+        ] {
+            let min = match shape {
+                CellShape::Kumiko => 12,
+                CellShape::Kagome => 8,
+                _ => 6,
+            };
             for cap in [min, 12, 24, 60, 1000] {
                 for seed in [-27, 0, 82] {
                     let spec = GridSpec {

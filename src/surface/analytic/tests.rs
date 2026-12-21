@@ -321,15 +321,19 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         all_faces: &[],
         all_edges: &edges,
     };
-    for (shape, mode) in [
-        ("voronoi", "cut"),
-        ("voronoi", "raised"),
-        ("kumiko", "cut"),
-        ("ice_ray", "cut"),
-        ("concentric", "cut"),
+    for (shape, dot_grid, mode) in [
+        ("voronoi", "hexagonal", "cut"),
+        ("voronoi", "hexagonal", "raised"),
+        ("kumiko", "hexagonal", "cut"),
+        ("kagome", "hexagonal", "cut"),
+        ("seigaiha", "hexagonal", "cut"),
+        ("circle", "fibonacci", "cut"),
+        ("ice_ray", "hexagonal", "cut"),
+        ("concentric", "hexagonal", "cut"),
     ] {
         let p = Params::parse(
-            &json!({"faces":[{"body":"full","name":"wall"}],"shape":shape,"mode":mode}).to_string(),
+            &json!({"faces":[{"body":"full","name":"wall"}],"shape":shape,"dot_grid":dot_grid,"mode":mode})
+                .to_string(),
         )
         .unwrap();
         let mut runtime = Classifier;

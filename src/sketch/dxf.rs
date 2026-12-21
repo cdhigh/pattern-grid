@@ -243,8 +243,26 @@ mod tests {
                 false,
             );
             let chunks = plan(vec![c]);
-            assert_eq!(chunks[0].text.matches("42\n1\n").count(), arcs)
+            assert_eq!(chunks[0].text.matches("\n42\n").count(), arcs, "{shape:?}")
         }
+        let d = crate::cells::Domain2D {
+            u_min: -20.,
+            u_max: 20.,
+            v_min: -20.,
+            v_max: 20.,
+        };
+        let seigaiha = crate::cells::generate_cells(
+            d,
+            &GridSpec {
+                shape: CellShape::Seigaiha,
+                ..Default::default()
+            },
+            1.5,
+        );
+        assert!(!seigaiha.is_empty());
+        let expected: usize = seigaiha.iter().map(|c| c.arc_outline.len()).sum();
+        let chunks = plan(seigaiha);
+        assert_eq!(chunks[0].text.matches("\n42\n").count(), expected);
     }
 
     #[test]

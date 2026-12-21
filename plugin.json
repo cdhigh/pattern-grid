@@ -2,7 +2,7 @@
   "id": "pattern-grid",
   "name": "Pattern Grid",
   "version": "0.1.4",
-  "description": "Creates honeycomb, square, triangle, circle, concentric circle, polygon, slot, quatrefoil, Kumiko, ice ray, and Voronoi cell grids directly on cylindrical, circular arc, conical, spherical, lofted/spline, and flat faces.",
+  "description": "Creates cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi) on flat and curved faces.",
   "capabilities": ["commands@0.2"],
   "runtime": {
     "module": "pattern-grid.wasm",
@@ -72,7 +72,9 @@
                 { "const": "polygon", "title": "Polygon" },
                 { "const": "slot", "title": "Slot" },
                 { "const": "quatrefoil", "title": "Quatrefoil" },
+                { "const": "seigaiha", "title": "Seigaiha" },
                 { "const": "kumiko", "title": "Kumiko" },
+                { "const": "kagome", "title": "Kagome" },
                 { "const": "ice_ray", "title": "Ice Ray" },
                 { "const": "voronoi", "title": "Voronoi" }
               ]
@@ -83,7 +85,8 @@
               "default": "hexagonal",
               "oneOf": [
                 { "const": "hexagonal", "title": "Hexagonal" },
-                { "const": "square", "title": "Square" }
+                { "const": "square", "title": "Square" },
+                { "const": "fibonacci", "title": "Fibonacci" }
               ],
               "x-solidcraft-visible-when": { "field": "shape", "in": ["circle", "polygon", "slot", "quatrefoil"] }
             },
@@ -103,6 +106,15 @@
               "minimum": 1.2,
               "maximum": 8.0,
               "x-solidcraft-visible-when": { "field": "shape", "eq": "slot" }
+            },
+            "rings": {
+              "type": "integer",
+              "title": "Wave arcs",
+              "description": "Number of concentric arcs in each Seigaiha fan.",
+              "default": 3,
+              "minimum": 2,
+              "maximum": 6,
+              "x-solidcraft-visible-when": { "field": "shape", "eq": "seigaiha" }
             },
             "seed": {
               "type": "integer",
@@ -158,7 +170,7 @@
               "minimum": 0.4,
               "maximum": 500,
               "unit": "mm",
-              "x-solidcraft-visible-when": { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "polygon", "slot", "quatrefoil", "kumiko", "ice_ray", "voronoi"] }
+              "x-solidcraft-visible-when": { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "polygon", "slot", "quatrefoil", "seigaiha", "kumiko", "kagome", "ice_ray", "voronoi"] }
             },
             "web": {
               "type": "number",
@@ -215,7 +227,7 @@
               "x-solidcraft-visible-when": {
                 "all": [
                   { "field": "advanced", "eq": true },
-                  { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "concentric", "polygon", "slot", "quatrefoil", "kumiko", "ice_ray"] }
+                  { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "concentric", "polygon", "slot", "quatrefoil", "seigaiha", "kumiko", "kagome", "ice_ray"] }
                 ]
               }
             },

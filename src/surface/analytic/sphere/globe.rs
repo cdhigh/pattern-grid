@@ -196,6 +196,95 @@ fn clip_floor(points: &mut Vec<Vec2>, b: Basis, dir: Vec3, normals: &[Vec3], flo
     }
 }
 
+fn fibonacci_openings(r: f64, spec: &GridSpec, cap: usize) -> Result<Vec<Opening>> {
+    const MIN_CELLS: usize = 6;
+    const SIDES: usize = 16;
+    if cap < MIN_CELLS {
+        return Err(invalid(
+            "max_cells",
+            format!("This spherical pattern needs at least {MIN_CELLS} cells."),
+        ));
+    }
+    let c = (spec.size + spec.web) / FIBONACCI_MIN_SPACING;
+    let nominal = (4. * (r / c).powi(2)).round() as usize;
+    let count = nominal.clamp(MIN_CELLS, cap);
+    let phase = spec.angle_deg.to_radians();
+    let golden = PI * (3. - 5_f64.sqrt());
+    let sites: Vec<Vec3> = (0..count)
+        .map(|i| {
+            let z = 1. - 2. * (i as f64 + 0.5) / count as f64;
+            let (sin, cos) = (phase + i as f64 * golden).sin_cos();
+            let xy = (1. - z * z).sqrt();
+            [cos * xy, sin * xy, z]
+        })
+        .collect();
+    let half_web = 0.5 * spec.web / r;
+    let target = 0.5 * spec.size / r;
+    let mut openings = Vec::with_capacity(count);
+    for (i, &site) in sites.iter().enumerate() {
+        let mut max_dot = -1_f64;
+        for (j, &other) in sites.iter().enumerate() {
+            if j != i {
+                max_dot = max_dot.max(dot3(site, other));
+            }
+        }
+        let nearest = max_dot.clamp(-1., 1.).acos();
+        let alpha = target.min(0.5 * nearest - half_web).min(0.45 * PI);
+        if alpha * r < 0.1 {
+            continue;
+        }
+        let b = ortho_basis(site);
+        let (sa, ca) = alpha.sin_cos();
+        let outline = (0..SIDES)
+            .map(|k| {
+                let (s, c) = (k as f64 * TAU / SIDES as f64).sin_cos();
+                add3(
+                    scale3(site, ca),
+                    scale3(add3(scale3(b.x, c), scale3(b.y, s)), sa),
+                )
+            })
+            .collect();
+        let cos_limit = (2. * nearest).min(PI).cos();
+        let inward_normals = sites
+            .iter()
+            .enumerate()
+            .filter(|&(j, &other)| j != i && dot3(site, other) >= cos_limit)
+            .filter_map(|(_, &other)| norm3(sub3(site, other)))
+            .collect();
+        openings.push(Opening {
+            outline,
+            inward_normals,
+        });
+    }
+    if openings.is_empty() {
+        return Err(invalid(
+            "size",
+            "This cell size and web leave no room for openings on the sphere.",
+        ));
+    }
+    Ok(openings)
+}
+
+fn openings(r: f64, spec: &GridSpec, cap: usize) -> Result<Vec<Opening>> {
+    if spec.is_fibonacci() {
+        return fibonacci_openings(r, spec, cap);
+    }
+    let raw = mesh::network(r, spec, cap)?;
+    Ok(raw
+        .iter()
+        .filter_map(|poly| {
+            mesh::inset(poly, 0.5 * spec.web / r).map(|outline| Opening {
+                outline,
+                inward_normals: poly
+                    .iter()
+                    .zip(poly.iter().cycle().skip(1))
+                    .filter_map(|(&a, &b)| norm3(cross3(a, b)))
+                    .collect(),
+            })
+        })
+        .collect())
+}
+
 pub(super) fn layout(
     ctx: &mut Context,
     sphere: SphereInfo,
@@ -220,21 +309,8 @@ pub(super) fn layout(
     let max_batches = p.max_bands.max(6);
     let dirs: Vec<_> = directions().collect();
     ctx.check()?;
-    let raw = mesh::network(r, spec, p.multi_cap())?;
+    let polygons = openings(r, spec, p.multi_cap())?;
     ctx.check()?;
-    let polygons = raw
-        .iter()
-        .filter_map(|poly| {
-            mesh::inset(poly, 0.5 * spec.web / r).map(|outline| Opening {
-                outline,
-                inward_normals: poly
-                    .iter()
-                    .zip(poly.iter().cycle().skip(1))
-                    .filter_map(|(&a, &b)| norm3(cross3(a, b)))
-                    .collect(),
-            })
-        })
-        .collect();
     let batches = batch_openings(polygons, &dirs, min_cos, max_batches)?;
     batches
         .into_iter()
@@ -292,23 +368,19 @@ mod tests {
         let floor = 21.;
         let dirs: Vec<_> = directions().collect();
         let min_cos = (1_f64 - (floor / r) * (floor / r)).sqrt();
-        for shape in [CellShape::Voronoi, CellShape::IceRay, CellShape::Kumiko] {
+        for (shape, dot_grid, cap) in [
+            (CellShape::Voronoi, DotGrid::Hexagonal, 12),
+            (CellShape::IceRay, DotGrid::Hexagonal, 12),
+            (CellShape::Kumiko, DotGrid::Hexagonal, 12),
+            (CellShape::Kagome, DotGrid::Hexagonal, 12),
+            (CellShape::Circle, DotGrid::Fibonacci, 96),
+        ] {
             let spec = GridSpec {
                 shape,
+                dot_grid,
                 ..Default::default()
             };
-            let openings = mesh::network(r, &spec, 12)
-                .unwrap()
-                .iter()
-                .map(|raw| Opening {
-                    outline: mesh::inset(raw, 0.5 * spec.web / r).unwrap(),
-                    inward_normals: raw
-                        .iter()
-                        .zip(raw.iter().cycle().skip(1))
-                        .map(|(&a, &b)| norm3(cross3(a, b)).unwrap())
-                        .collect(),
-                })
-                .collect();
+            let openings = openings(r, &spec, cap).unwrap();
             let mut narrowed = 0;
             for batch in batch_openings(openings, &dirs, min_cos, 14).unwrap() {
                 let b = ortho_basis(batch.dir);

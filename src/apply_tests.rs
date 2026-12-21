@@ -98,10 +98,50 @@ fn apply(model: &mut Model, params: Value) -> Value {
 }
 
 #[test]
+fn manifest_fits_solidcraft_limits_and_matches_params() {
+    let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    let desc = manifest["description"].as_str().unwrap();
+    assert!(
+        desc.chars().count() <= 240,
+        "description too long: {} chars",
+        desc.chars().count()
+    );
+    assert!(desc.chars().all(|c| !c.is_control()));
+    let props = &manifest["runtime"]["entries"][0]["input_schema"]["properties"];
+    for item in props["shape"]["oneOf"].as_array().unwrap() {
+        let shape = item["const"].as_str().unwrap();
+        let raw = json!({"faces":[{"body":"A","index":1}],"shape":shape}).to_string();
+        assert!(crate::params::Params::parse(&raw).is_ok(), "shape {shape}");
+    }
+    for item in props["dot_grid"]["oneOf"].as_array().unwrap() {
+        let layout = item["const"].as_str().unwrap();
+        let raw = json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":layout})
+            .to_string();
+        assert!(
+            crate::params::Params::parse(&raw).is_ok(),
+            "layout {layout}"
+        );
+    }
+}
+
+#[test]
 fn procedural_sphere_previews_a_solid_sample_and_run_respects_cut_depth() {
-    for shape in ["concentric", "kumiko", "ice_ray", "voronoi"] {
-        let params =
-            json!({"faces":[{"body":"A","index":1}],"shape":shape,"depth":2,"hub_diameter":6});
+    for (shape, dot_grid) in [
+        ("concentric", "hexagonal"),
+        ("kumiko", "hexagonal"),
+        ("kagome", "hexagonal"),
+        ("seigaiha", "hexagonal"),
+        ("circle", "fibonacci"),
+        ("ice_ray", "hexagonal"),
+        ("voronoi", "hexagonal"),
+    ] {
+        let params = json!({
+            "faces":[{"body":"A","index":1}],
+            "shape":shape,
+            "dot_grid":dot_grid,
+            "depth":2,
+            "hub_diameter":6
+        });
         let mut preview = Model {
             sphere: true,
             preview: true,

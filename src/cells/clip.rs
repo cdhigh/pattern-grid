@@ -111,11 +111,12 @@ fn half_planes(
             py = y;
         }
     }
-    if spec.centered_kumiko() {
+    if spec.centered_motif() {
         let d = bounds(poly);
         reference = [(d.u_min + d.u_max) * 0.5, (d.v_min + d.v_max) * 0.5];
     }
     let snap = spec.clip == CellClip::Snap
+        && !spec.is_fibonacci()
         && !matches!(
             spec.shape,
             CellShape::Voronoi | CellShape::IceRay | CellShape::Concentric
@@ -145,9 +146,9 @@ fn half_planes(
                 }
             };
             if y.abs() > 0.985 && py > 1e-3 {
-                // Interlocking hexagon tips extend beyond row midlines.
-                let interlock =
-                    spec.shape == CellShape::Hexagon && py * 0.5 < nominal.outer_radius - 1e-4;
+                // Interlocking tips extend beyond row midlines.
+                let interlock = matches!(spec.shape, CellShape::Hexagon | CellShape::Seigaiha)
+                    && py * 0.5 < nominal.outer_radius - 1e-4;
                 rhs = snap_line(if interlock { py } else { py * 0.5 }, py);
             } else if x.abs() > 0.985 && px > 1e-3 {
                 rhs = snap_line(px * 0.5, px);
@@ -312,10 +313,23 @@ pub fn clip_cells_to_boundary(
             }
         }
         let mut clipped = convex_polygon(&mut cell);
+        let clip_guard = |poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>, normal: Vec2, rhs: f64| {
+            if spec.shape == CellShape::Seigaiha {
+                let crossings = edges2(poly)
+                    .filter(|&(a, b)| {
+                        (dot2(a, normal) <= rhs + 1e-9) != (dot2(b, normal) <= rhs + 1e-9)
+                    })
+                    .count();
+                if crossings > 2 {
+                    return false;
+                }
+            }
+            clip_in_place(poly, scratch, normal, rhs);
+            !poly.is_empty()
+        };
         if !inside {
             for hp in &crossing {
-                clip_in_place(&mut clipped, &mut scratch, hp.normal, hp.rhs);
-                if clipped.is_empty() {
+                if !clip_guard(&mut clipped, &mut scratch, hp.normal, hp.rhs) {
                     continue 'cell;
                 }
             }
@@ -331,13 +345,12 @@ pub fn clip_cells_to_boundary(
                     let d = d2.sqrt();
                     normal = sub2(p, q).map(|v| v / d);
                 }
-                clip_in_place(
+                if !clip_guard(
                     &mut clipped,
                     &mut scratch,
                     normal.map(|x| -x),
                     -(dot2(q, normal) + margin),
-                );
-                if clipped.is_empty() {
+                ) {
                     continue 'cell;
                 }
             }

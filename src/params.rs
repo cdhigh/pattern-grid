@@ -41,7 +41,13 @@ impl Params {
         let dot_grid = match choice("dot_grid", "hexagonal") {
             "square" => DotGrid::Square,
             "hexagonal" => DotGrid::Hexagonal,
-            _ => return Err(invalid("dot_grid", "must be \"hexagonal\" or \"square\"")),
+            "fibonacci" => DotGrid::Fibonacci,
+            _ => {
+                return Err(invalid(
+                    "dot_grid",
+                    "must be \"hexagonal\", \"square\", or \"fibonacci\"",
+                ));
+            }
         };
         let clip = match choice("clip", "snap") {
             "snap" => CellClip::Snap,
@@ -73,6 +79,7 @@ impl Params {
         };
         let sides = js_round(num("sides", 8., 3., 16.)?) as usize;
         let slot_ratio = num("slot_ratio", 2.5, 1.2, 8.)?;
+        let rings = js_round(num("rings", 3., 2., 6.)?) as usize;
         let size = num("size", 6., 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
         let mut grid = GridSpec::default();
@@ -125,6 +132,7 @@ impl Params {
             dot_grid,
             sides,
             slot_ratio,
+            rings,
             seed,
             irregularity,
             seamless_wrap: v["seamless_wrap"] != false,

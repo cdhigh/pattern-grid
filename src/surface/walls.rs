@@ -514,8 +514,13 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
             seam = Some(w);
         }
     }
-    let planar_kumiko = is_plane && params.grid.shape == CellShape::Kumiko;
-    if planar_kumiko && boundary.outer.len() >= 3 {
+    let planar_motif = is_plane
+        && (params.grid.is_fibonacci()
+            || matches!(
+                params.grid.shape,
+                CellShape::Kumiko | CellShape::Kagome | CellShape::Seigaiha
+            ));
+    if planar_motif && boundary.outer.len() >= 3 {
         domain = boundary.bounds();
     }
     let clearance = if is_plane { 0.5 } else { 2.5 };
@@ -523,7 +528,7 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
     let spec = params.spec(
         &plane,
         None,
-        is_plane && (planar_kumiko || boundary.circular(domain)),
+        is_plane && (planar_motif || boundary.circular(domain)),
     );
     let candidates = generate_cells(domain, &spec, params.margin);
     let kept = clip_cells_to_boundary(

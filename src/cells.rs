@@ -5,8 +5,11 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
 mod clip;
 mod concentric;
+mod fibonacci;
 mod procedural;
+mod seigaiha;
 pub use clip::clip_cells_to_boundary;
+pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,7 +23,9 @@ pub enum CellShape {
     Polygon,
     Slot,
     Quatrefoil,
+    Seigaiha,
     Kumiko,
+    Kagome,
     IceRay,
     Voronoi,
 }
@@ -30,6 +35,7 @@ pub enum DotGrid {
     #[default]
     Hexagonal,
     Square,
+    Fibonacci,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +56,7 @@ pub struct GridSpec {
     pub dot_grid: DotGrid,
     pub sides: usize,
     pub slot_ratio: f64,
+    pub rings: usize,
     pub spokes: usize,
     pub ring_spacing: f64,
     pub hub_diameter: f64,
@@ -70,6 +77,7 @@ impl Default for GridSpec {
             dot_grid: DotGrid::Hexagonal,
             sides: 8,
             slot_ratio: 2.5,
+            rings: 3,
             spokes: 8,
             ring_spacing: 6.,
             hub_diameter: 4.,
@@ -83,8 +91,21 @@ impl Default for GridSpec {
 }
 
 impl GridSpec {
-    fn centered_kumiko(&self) -> bool {
-        self.center_origin && self.shape == CellShape::Kumiko && self.wrap_width.is_none()
+    pub(crate) fn centered_motif(&self) -> bool {
+        self.center_origin
+            && matches!(
+                self.shape,
+                CellShape::Kumiko | CellShape::Kagome | CellShape::Seigaiha
+            )
+            && self.wrap_width.is_none()
+    }
+
+    pub(crate) fn is_fibonacci(&self) -> bool {
+        self.dot_grid == DotGrid::Fibonacci
+            && matches!(
+                self.shape,
+                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
+            )
     }
 }
 
@@ -291,7 +312,7 @@ pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> 
                 cell.outer_radius = size;
             } else {
                 cell.sides = match shape {
-                    Hexagon => 6,
+                    Hexagon | Kagome => 6,
                     Square => 4,
                     _ => spec.sides.clamp(3, 16),
                 };
@@ -339,6 +360,12 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
         Hexagon => (p, h, 0.5, size * 0.5 / (PI / 6.).cos()),
         Square => (p, p, 0., size * 0.5 * SQRT_2),
         Triangle | Kumiko => (3_f64.sqrt() * p, 1.5 * p, 0.5, size),
+        Kagome => (
+            2. * p,
+            3_f64.sqrt() * p,
+            0.5,
+            (p - web / 3_f64.sqrt()).max(0.1),
+        ),
         Slot => {
             let length = size * spec.slot_ratio.max(1.2);
             (length + web, p, stagger, length * 0.5)
@@ -346,6 +373,10 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
         Quatrefoil if hex => {
             let step = size / 4. + (size / 2. + web) / SQRT_2;
             (2. * step, step, 0.5, size * 0.5)
+        }
+        Seigaiha => {
+            let r = size + spec.rings.clamp(2, 6) as f64 * web;
+            (2. * r, 0.5 * r, 0.5, (r - web * 0.5).max(0.1))
         }
         _ => (p, if hex { h } else { p }, stagger, size * 0.5),
     };
@@ -421,7 +452,11 @@ impl Template {
             outer_radius: cell.outer_radius,
             check_points,
             vertices,
-            arc_outline: vec![],
+            arc_outline: cell
+                .arc_outline
+                .iter()
+                .map(|&(p, b)| (add2(origin, p), b))
+                .collect(),
             lattice: Some(lattice),
         }
     }
@@ -430,6 +465,40 @@ impl Template {
 fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
     use CellShape::*;
     let tag = if flip { "dn" } else { "up" };
+    if spec.shape == Kagome {
+        // Trihexagonal (3.6.3.6) tiling: one hexagon plus two equilateral
+        // triangles per Bravais lattice point, all inset by half the web.
+        let a = r_eff;
+        let mut out = Vec::with_capacity(3);
+        let r_hex = a * (3_f64.sqrt() * 0.5) - spec.web * 0.5;
+        if r_hex >= 0.1 {
+            let verts = regular_poly_vertices([0.; 2], 2. * r_hex, 6, spec.angle_deg);
+            let mut cell = free_poly(verts, 2. * r_hex);
+            cell.sides = 6;
+            out.push(Template::new(cell, "kagome_hex"));
+        }
+        let r_tri = a / (2. * 3_f64.sqrt()) - spec.web * 0.5;
+        if r_tri >= 0.1 {
+            let offset = 2. * a / 3_f64.sqrt();
+            let rad = radians(spec.angle_deg);
+            for (sign, tri_angle, name) in [(1., 90., "kagome_up"), (-1., -90., "kagome_dn")] {
+                let center = rot2([0., sign * offset], rad);
+                let verts =
+                    regular_poly_vertices(center, 2. * r_tri, 3, spec.angle_deg + tri_angle);
+                let mut cell = free_poly(verts, 2. * r_tri);
+                cell.sides = 3;
+                out.push(Template::new(cell, name));
+            }
+        }
+        return out;
+    }
+    if spec.shape == Seigaiha {
+        return seigaiha::bands(r_eff, spec.web, spec.rings, spec.angle_deg)
+            .into_iter()
+            .enumerate()
+            .map(|(k, cell)| Template::new(cell, &format!("seigaiha_{k}")))
+            .collect();
+    }
     if spec.shape != Kumiko {
         let cell = build_single_cell([0.; 2], spec, flip);
         let key = match spec.shape {
@@ -469,6 +538,9 @@ fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
 /// Generate candidates in row-major order before exact contour or solid tests.
 pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
     use CellShape::*;
+    if spec.is_fibonacci() {
+        return fibonacci::generate(domain, spec, margin);
+    }
     match spec.shape {
         Concentric => return concentric::generate(domain, spec, margin),
         Voronoi => return procedural::voronoi(domain, spec, margin),
@@ -498,11 +570,13 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         if scale < 1. {
             grid.size = (grid.size * scale).max(0.4);
         }
-        if spec.shape == Hexagon
+        if matches!(spec.shape, Hexagon | Kagome)
             || paired
             || (spec.shape == Circle && spec.dot_grid == DotGrid::Hexagonal)
         {
             pitch_y = pitch_x * (3_f64.sqrt() / 2.);
+        } else if spec.shape == Seigaiha {
+            pitch_y = pitch_x * 0.25;
         } else if spec.shape == Quatrefoil && spec.dot_grid == DotGrid::Hexagonal {
             pitch_y = pitch_x * 0.5;
         }
@@ -513,6 +587,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         let half_v = match spec.shape {
             Hexagon => grid.size * 0.5 / (PI / 6.).cos(),
             Triangle | Kumiko => grid.size,
+            Kagome => (pitch_y - grid.web).max(0.2) * 0.5,
             Polygon => grid.size * 0.5 / (PI / grid.sides.clamp(3, 16) as f64).cos(),
             _ => grid.size * 0.5,
         };
@@ -526,12 +601,14 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
             phase_x = phase(width - 2. * margin, half_u, pitch_x);
         }
     }
-    let r_eff = if seamless {
+    let r_eff = if matches!(spec.shape, Kagome | Seigaiha) {
+        pitch_x * 0.5
+    } else if seamless {
         pitch_x / (2. * 3_f64.sqrt())
     } else {
         (grid.size + grid.web) * 0.5
     };
-    if spec.centered_kumiko() {
+    if spec.centered_motif() && spec.shape == Kumiko {
         // Opposite rows exchange up and down triangles. Place their shared
         // horizontal symmetry line through the face center.
         phase_y = (pitch_y - r_eff) * 0.5;
@@ -758,8 +835,15 @@ mod tests {
             v_min: 0.,
             v_max: 50.,
         };
-        let rect = [[d.u_min, d.v_min], [d.u_max, d.v_min], [d.u_max, d.v_max], [d.u_min, d.v_max]];
-        for shape in [Kumiko, Triangle, Hexagon, Square, Circle, Polygon, Slot, Quatrefoil] {
+        let rect = [
+            [d.u_min, d.v_min],
+            [d.u_max, d.v_min],
+            [d.u_max, d.v_max],
+            [d.u_min, d.v_max],
+        ];
+        for shape in [
+            Kumiko, Kagome, Seigaiha, Triangle, Hexagon, Square, Circle, Polygon, Slot, Quatrefoil,
+        ] {
             for angle_deg in [0., 180.] {
                 let spec = GridSpec {
                     shape,
@@ -815,51 +899,129 @@ mod tests {
         let outer = [[4., 6.], [29., 6.], [29., 63.], [4., 63.]];
         let domain = bounds(&outer);
         let [u, v] = [domain.u_min + domain.u_max, domain.v_min + domain.v_max];
-        for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
-            for angle_deg in [0., 17., 90.] {
-                let spec = GridSpec {
-                    shape: CellShape::Kumiko,
-                    center_origin: true,
-                    clip,
-                    angle_deg,
-                    ..Default::default()
-                };
-                let cells = clip_cells_to_boundary(
-                    generate_cells(domain, &spec, 1.5),
-                    &outer,
-                    &[],
-                    &spec,
-                    1.5,
-                    false,
-                );
-                assert!(cells.len() > 20);
-                let axes = [(true, true), (true, false), (false, true)];
-                let count = if angle_deg == 17. { 1 } else { axes.len() };
-                for &(horizontal, vertical) in &axes[..count] {
-                    let reflected = |[x, y]: Vec2| {
-                        [
-                            if horizontal { u - x } else { x },
-                            if vertical { v - y } else { y },
-                        ]
+        for shape in [CellShape::Kumiko, CellShape::Kagome] {
+            for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+                for angle_deg in [0., 17., 90.] {
+                    let spec = GridSpec {
+                        shape,
+                        center_origin: true,
+                        clip,
+                        angle_deg,
+                        ..Default::default()
                     };
-                    for cell in &cells {
-                        assert!(
-                            cells.iter().any(|other| {
-                                dist_sq2(other.center, reflected(cell.center)) < 1e-10
-                                    && cell.vertices.len() == other.vertices.len()
-                                    && cell.vertices.iter().all(|&p| {
-                                        other
-                                            .vertices
-                                            .iter()
-                                            .any(|&q| dist_sq2(q, reflected(p)) < 1e-10)
-                                    })
-                            }),
-                            "{clip:?}, {angle_deg}°, center {:?}",
-                            cell.center
-                        );
+                    let cells = clip_cells_to_boundary(
+                        generate_cells(domain, &spec, 1.5),
+                        &outer,
+                        &[],
+                        &spec,
+                        1.5,
+                        false,
+                    );
+                    assert!(cells.len() > 10, "{shape:?}");
+                    let axes = [(true, true), (true, false), (false, true)];
+                    let count = if angle_deg == 17. { 1 } else { axes.len() };
+                    for &(horizontal, vertical) in &axes[..count] {
+                        let reflected = |[x, y]: Vec2| {
+                            [
+                                if horizontal { u - x } else { x },
+                                if vertical { v - y } else { y },
+                            ]
+                        };
+                        for cell in &cells {
+                            assert!(
+                                cells.iter().any(|other| {
+                                    dist_sq2(other.center, reflected(cell.center)) < 1e-10
+                                        && cell.vertices.len() == other.vertices.len()
+                                        && cell.vertices.iter().all(|&p| {
+                                            other
+                                                .vertices
+                                                .iter()
+                                                .any(|&q| dist_sq2(q, reflected(p)) < 1e-10)
+                                        })
+                                }),
+                                "{shape:?}, {clip:?}, {angle_deg}°, center {:?}",
+                                cell.center
+                            );
+                        }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn kagome_maintains_exact_web_between_hexagons_and_triangles() {
+        let spec = GridSpec {
+            shape: CellShape::Kagome,
+            center_origin: true,
+            size: 6.,
+            web: 1.5,
+            ..Default::default()
+        };
+        let d = Domain2D {
+            u_min: -30.,
+            u_max: 30.,
+            v_min: -30.,
+            v_max: 30.,
+        };
+        let cells = generate_cells(d, &spec, 1.5);
+        let hex = cells
+            .iter()
+            .find(|c| c.vertices.len() == 6 && dist_sq2(c.center, [0., 0.]) < 1e-9)
+            .expect("center hexagon");
+        let up = cells
+            .iter()
+            .find(|c| c.vertices.len() == 3 && c.center[0].abs() < 1e-9 && c.center[1] > 0.)
+            .expect("upper triangle");
+        let hex_top = hex
+            .vertices
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let up_bot = up
+            .vertices
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::INFINITY, f64::min);
+        assert!((up_bot - hex_top - spec.web).abs() < 1e-9);
+        assert!(cells.iter().all(|c| c.lattice.is_some()));
+    }
+
+    #[test]
+    fn seigaiha_tiles_with_exact_arcs_and_safe_clipping() {
+        let spec = GridSpec {
+            shape: CellShape::Seigaiha,
+            size: 6.,
+            web: 1.5,
+            rings: 3,
+            ..Default::default()
+        };
+        let d = Domain2D {
+            u_min: -35.,
+            u_max: 35.,
+            v_min: -35.,
+            v_max: 35.,
+        };
+        let cells = generate_cells(d, &spec, 1.5);
+        assert!(cells.len() > 30);
+        for c in &cells {
+            assert!((2..=6).contains(&c.arc_outline.len()));
+            assert!(poly_area2(&c.vertices) > 0.);
+            assert!(c.lattice.is_some());
+        }
+        let outer = [[-35., -35.], [35., -35.], [35., 35.], [-35., 35.]];
+        for angle_deg in [0., 35., 180.] {
+            let rot_spec = GridSpec { angle_deg, ..spec };
+            let clipped = clip_cells_to_boundary(
+                generate_cells(d, &rot_spec, 1.5),
+                &outer,
+                &[],
+                &rot_spec,
+                1.5,
+                false,
+            );
+            assert!(!clipped.is_empty(), "angle={angle_deg}");
+            assert!(clipped.iter().all(|c| poly_area2(&c.vertices) > 0.));
         }
     }
 
