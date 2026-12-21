@@ -221,8 +221,16 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
     let surface = |[u, v]: Vec2| add3(add3(o, scale3(axis, v)), scale3(turn(rad, tan, u / r), r));
     let face_pick_point = pick(ctx, i, surface([0., mid]))?;
     let raw = rectangular(domain, &spec, p.margin, full);
-    let cells =
-        filter_cells_by_classify(ctx, i, domain, p.max_cells, raw, |pt| Some(surface(pt)), 0.)?;
+    let cells = filter_cells_by_classify(
+        ctx,
+        i,
+        domain,
+        &spec,
+        p.max_cells,
+        raw,
+        |pt| Some(surface(pt)),
+        0.,
+    )?;
     Ok(Plan {
         plane,
         kind: Kind::Cylinder,
@@ -355,7 +363,7 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
         raw.retain(|c| {
             c.center[0].abs() + c.outer_radius <= radius(c.center[1]) * sector.sin() + 1e-3
         });
-        plan.cells = filter_cells_by_classify(ctx, i, domain, p.max_cells, raw, map, 0.)?;
+        plan.cells = filter_cells_by_classify(ctx, i, domain, &spec, p.max_cells, raw, map, 0.)?;
         return Ok(plan);
     }
     let ops = plan.ops.insert(vec![]);

@@ -10,6 +10,9 @@ mod procedural;
 mod seigaiha;
 pub use clip::clip_cells_to_boundary;
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
+pub(crate) use seigaiha::{
+    fan_band_count as seigaiha_fan_count, retain_whole_fans as retain_whole_seigaiha_fans,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -424,13 +427,25 @@ fn phase(span: f64, extent: f64, pitch: f64) -> f64 {
 struct Template {
     cell: CellCandidate,
     keys: [String; 2],
+    bbox: Domain2D,
 }
 
 impl Template {
     fn new(cell: CellCandidate, key: &str) -> Self {
+        let bbox = if cell.check_points.is_empty() {
+            Domain2D {
+                u_min: cell.center[0] - cell.outer_radius,
+                u_max: cell.center[0] + cell.outer_radius,
+                v_min: cell.center[1] - cell.outer_radius,
+                v_max: cell.center[1] + cell.outer_radius,
+            }
+        } else {
+            bounds(&cell.check_points)
+        };
         Self {
             cell,
             keys: [format!("{key}_0"), format!("{key}_1")],
+            bbox,
         }
     }
 
@@ -588,6 +603,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
             Hexagon => grid.size * 0.5 / (PI / 6.).cos(),
             Triangle | Kumiko => grid.size,
             Kagome => (pitch_y - grid.web).max(0.2) * 0.5,
+            Seigaiha => (pitch_x * 0.5 - grid.web).max(0.2) * 0.5,
             Polygon => grid.size * 0.5 / (PI / grid.sides.clamp(3, 16) as f64).cos(),
             _ => grid.size * 0.5,
         };
@@ -635,7 +651,29 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         (domain.v_min + domain.v_max) * 0.5,
     ];
     let partial = spec.clip != CellClip::Whole && spec.shape != Quatrefoil;
-    let fits = |[x, y]: Vec2, r: f64| {
+    let fits = |place_origin: Vec2, t: &Template| {
+        if spec.shape == Seigaiha {
+            let u0 = place_origin[0] + t.bbox.u_min;
+            let u1 = place_origin[0] + t.bbox.u_max;
+            let v0 = place_origin[1] + t.bbox.v_min;
+            let v1 = place_origin[1] + t.bbox.v_max;
+            let x_ok = if let Some(w) = wrap {
+                let cx = place_origin[0] + t.cell.center[0];
+                cx >= -w * 0.5 - 1e-6 && cx < w * 0.5 - 1e-6
+            } else if partial {
+                u1 >= domain.u_min + margin - 0.5 && u0 <= domain.u_max - margin + 0.5
+            } else {
+                u0 >= domain.u_min + margin - 0.5 && u1 <= domain.u_max - margin + 0.5
+            };
+            let y_ok = if partial {
+                v1 >= domain.v_min + margin - 0.5 && v0 <= domain.v_max - margin + 0.5
+            } else {
+                v0 >= domain.v_min + margin - 0.5 && v1 <= domain.v_max - margin + 0.5
+            };
+            return x_ok && y_ok;
+        }
+        let [x, y] = add2(place_origin, t.cell.center);
+        let r = t.cell.outer_radius;
         let pad = if partial { -r } else { r };
         let x_ok = if let Some(w) = wrap {
             x >= -w * 0.5 - 1e-6 && x < w * 0.5 - 1e-6
@@ -693,8 +731,10 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
             if seamless && lx >= wrap_width / 2. - 1e-5 {
                 lx -= wrap_width;
             }
+            let whole_fan = spec.shape == Seigaiha && spec.clip == CellClip::Whole;
             let mut emit = |templates: &[Template], x: f64, y: f64| {
                 let center = add2(origin, rotate(x, y));
+                let start_len = cells.len();
                 for t in templates {
                     let mut place_origin = center;
                     if seamless {
@@ -705,7 +745,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
                             place_origin[0] -= wrap_width;
                         }
                     }
-                    if fits(add2(place_origin, t.cell.center), t.cell.outer_radius) {
+                    if fits(place_origin, t) {
                         cells.push(t.place(
                             place_origin,
                             Lattice {
@@ -716,6 +756,9 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
                                 step_row,
                             },
                         ));
+                    } else if whole_fan {
+                        cells.truncate(start_len);
+                        return;
                     }
                 }
             };
@@ -1023,6 +1066,100 @@ mod tests {
             assert!(!clipped.is_empty(), "angle={angle_deg}");
             assert!(clipped.iter().all(|c| poly_area2(&c.vertices) > 0.));
         }
+    }
+
+    #[test]
+    fn seigaiha_whole_clip_keeps_only_complete_fans() {
+        let w = TAU * 50.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 50.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        for rings in [2, 3, 4] {
+            let spec = GridSpec {
+                shape: CellShape::Seigaiha,
+                clip: CellClip::Whole,
+                rings,
+                wrap_width: Some(w),
+                ..Default::default()
+            };
+            let cells = clip_cells_to_boundary(
+                generate_cells(cyl, &spec, 1.5),
+                &rect,
+                &[],
+                &spec,
+                1.5,
+                true,
+            );
+            assert!(!cells.is_empty(), "rings={rings}");
+            assert_eq!(cells.len() % rings, 0, "rings={rings}");
+            let mut per_fan = std::collections::BTreeMap::new();
+            for c in &cells {
+                let lat = c.lattice.as_ref().unwrap();
+                *per_fan
+                    .entry((lat.group_key.ends_with("_1"), lat.row, lat.col))
+                    .or_insert(0usize) += 1;
+            }
+            assert!(
+                per_fan.values().all(|&n| n == rings),
+                "rings={rings}: found partial fan in Whole mode: {per_fan:?}"
+            );
+            let mut v_min = f64::INFINITY;
+            let mut v_max = f64::NEG_INFINITY;
+            for c in &cells {
+                for &p in &c.vertices {
+                    v_min = v_min.min(p[1]);
+                    v_max = v_max.max(p[1]);
+                }
+            }
+            let bot_gap = v_min - cyl.v_min;
+            let top_gap = cyl.v_max - v_max;
+            let pitch_y = lattice_pitch(&spec).pitch_y;
+            assert!(
+                (top_gap - bot_gap).abs() < 0.2,
+                "rings={rings}: asymmetric vertical margin top={top_gap:.3}, bot={bot_gap:.3}"
+            );
+            assert!(
+                top_gap + bot_gap - 2. * 1.5 < pitch_y + 0.2,
+                "rings={rings}: missed a whole row (top={top_gap:.3}, bot={bot_gap:.3}, pitch_y={pitch_y:.3})"
+            );
+        }
+        // In Snap mode, bottom-clipped rainbow arches (4 crossings with disjoint
+        // feet on the bottom margin) must survive instead of leaving blank voids.
+        let snap_spec = GridSpec {
+            shape: CellShape::Seigaiha,
+            clip: CellClip::Snap,
+            rings: 3,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let snap_cells = clip_cells_to_boundary(
+            generate_cells(cyl, &snap_spec, 1.5),
+            &rect,
+            &[],
+            &snap_spec,
+            1.5,
+            true,
+        );
+        let bottom_clipped: Vec<_> = snap_cells
+            .iter()
+            .filter(|c| c.arc_outline.is_empty() && c.center[1] < 10.)
+            .collect();
+        // Expect multiple bottom-clipped bands per column (outer + middle arches).
+        assert!(
+            bottom_clipped.len() >= 30,
+            "expected bottom-clipped arches across all 15 columns, got {}",
+            bottom_clipped.len()
+        );
+        assert!(bottom_clipped.iter().all(|c| poly_area2(&c.vertices) > 0.));
     }
 
     #[test]

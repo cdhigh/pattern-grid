@@ -218,6 +218,12 @@ pub fn clip_cells_to_boundary(
     if candidates.is_empty() || outer.len() < 3 {
         return candidates;
     }
+    let whole_seigaiha = spec.shape == CellShape::Seigaiha && spec.clip == CellClip::Whole;
+    let seigaiha_expected = if whole_seigaiha {
+        seigaiha::fan_band_count(&candidates)
+    } else {
+        0
+    };
     let poly = ccw(outer);
     let convex = is_convex_ccw2(&poly);
     let planes = half_planes(&poly, &candidates, spec, margin, skip_x);
@@ -315,13 +321,47 @@ pub fn clip_cells_to_boundary(
         let mut clipped = convex_polygon(&mut cell);
         let clip_guard = |poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>, normal: Vec2, rhs: f64| {
             if spec.shape == CellShape::Seigaiha {
-                let crossings = edges2(poly)
-                    .filter(|&(a, b)| {
-                        (dot2(a, normal) <= rhs + 1e-9) != (dot2(b, normal) <= rhs + 1e-9)
-                    })
-                    .count();
-                if crossings > 2 {
-                    return false;
+                // Collect alternating exit/entry coordinates along the cut line.
+                // Four crossings stay one simple loop when the two cut segments
+                // are disjoint (e.g. a bottom-clipped rainbow arch), and split
+                // into disconnected lobes with a bridge only when they overlap.
+                let tangent = [-normal[1], normal[0]];
+                let mut exits = Vec::new();
+                let mut entries = Vec::new();
+                let mut first_is_exit = None;
+                for (a, b) in edges2(poly) {
+                    let da = dot2(a, normal) - rhs;
+                    let db = dot2(b, normal) - rhs;
+                    let a_in = da <= 1e-9;
+                    let b_in = db <= 1e-9;
+                    if a_in != b_in {
+                        let t = da / (da - db);
+                        let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                        let u = dot2(hit, tangent);
+                        first_is_exit.get_or_insert(a_in);
+                        if a_in {
+                            exits.push(u);
+                        } else {
+                            entries.push(u);
+                        }
+                    }
+                }
+                if exits.len() > 1 && exits.len() == entries.len() {
+                    let shift = usize::from(first_is_exit == Some(false));
+                    let segs: Vec<(f64, f64)> = (0..exits.len())
+                        .map(|i| {
+                            let a = exits[i];
+                            let b = entries[(i + shift) % entries.len()];
+                            (a.min(b), a.max(b))
+                        })
+                        .collect();
+                    for (i, &(a0, a1)) in segs.iter().enumerate() {
+                        for &(b0, b1) in &segs[i + 1..] {
+                            if a1 > b0 + 1e-6 && b1 > a0 + 1e-6 {
+                                return false;
+                            }
+                        }
+                    }
                 }
             }
             clip_in_place(poly, scratch, normal, rhs);
@@ -358,7 +398,22 @@ pub fn clip_cells_to_boundary(
         if !clean_polygon(&mut clipped, area_min, edge_min, r_min) {
             continue;
         }
-        let center = centroid(&clipped);
+        let mut center = centroid(&clipped);
+        if skip_x && let Some(w) = spec.wrap_width.filter(|&w| w > 1e-3) {
+            let shift = if center[0] < -w * 0.5 - 1e-6 {
+                w
+            } else if center[0] >= w * 0.5 - 1e-6 {
+                -w
+            } else {
+                0.
+            };
+            if shift != 0. {
+                center[0] += shift;
+                for p in &mut clipped {
+                    p[0] += shift;
+                }
+            }
+        }
         if !convex {
             let tol = (margin - 0.15).max(0.);
             let valid = |p| point_in_poly2(&poly, p) && !poly_edge_within_dist2(&poly, p, tol);
@@ -392,6 +447,9 @@ pub fn clip_cells_to_boundary(
         cell.vertices = clipped;
         cell.arc_outline.clear();
         out.push(cell);
+    }
+    if whole_seigaiha {
+        seigaiha::retain_whole_fans(&mut out, seigaiha_expected);
     }
     out
 }

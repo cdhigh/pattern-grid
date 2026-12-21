@@ -199,6 +199,10 @@
                 { "const": "snap", "title": "Snap (Grid lines)" },
                 { "const": "free", "title": "Free (Trim to edge)" },
                 { "const": "whole", "title": "Whole cells only" }
+              ],
+              "x-solidcraft-defaults": [
+                { "when": { "field": "shape", "eq": "seigaiha" }, "value": "whole" },
+                { "when": { "not": { "field": "shape", "eq": "seigaiha" } }, "value": "snap" }
               ]
             },
             "margin": {

@@ -559,6 +559,7 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
             ctx,
             input,
             domain,
+            &spec,
             params.max_cells,
             kept,
             |p| Some(frame.at(p, w)),

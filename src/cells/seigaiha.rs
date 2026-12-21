@@ -76,7 +76,8 @@ pub(super) fn bands(radius: f64, web: f64, rings: usize, angle_deg: f64) -> Vec<
     };
 
     let rad = radians(angle_deg);
-    let map = |p: Vec2| rot2(p, rad);
+    let dy = -0.5 * radius;
+    let map = |p: Vec2| rot2([p[0], p[1] + dy], rad);
     let ring_pitch = radius / rings as f64;
     let mut out = Vec::with_capacity(rings);
 
@@ -174,6 +175,37 @@ pub(super) fn bands(radius: f64, web: f64, rings: usize, angle_deg: f64) -> Vec<
     out
 }
 
+fn fan_key(cell: &CellCandidate) -> Option<(bool, i32, i32)> {
+    cell.lattice
+        .as_ref()
+        .map(|l| (l.group_key.ends_with("_1"), l.row, l.col))
+}
+
+pub(crate) fn fan_band_count(cells: &[CellCandidate]) -> usize {
+    let mut counts = std::collections::BTreeMap::new();
+    for c in cells {
+        if let Some(k) = fan_key(c) {
+            *counts.entry(k).or_insert(0usize) += 1;
+        }
+    }
+    counts.values().copied().max().unwrap_or(0)
+}
+
+/// Drop any partial Seigaiha fan so `Whole` clipping keeps all concentric arcs
+/// of a fan together or omits the whole fan.
+pub(crate) fn retain_whole_fans(cells: &mut Vec<CellCandidate>, expected: usize) {
+    if expected <= 1 || cells.is_empty() {
+        return;
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for c in cells.iter() {
+        if let Some(k) = fan_key(c) {
+            *counts.entry(k).or_insert(0usize) += 1;
+        }
+    }
+    cells.retain(|c| fan_key(c).is_none_or(|k| counts.get(&k).copied().unwrap_or(0) >= expected));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,12 +230,13 @@ mod tests {
                 );
             }
             // Radial web between adjacent concentric bands equals `web` exactly.
+            let origin = [0., -0.5 * radius];
             for pair in cells.windows(2) {
-                let outer_r = len2(pair[0].arc_outline[0].0);
+                let outer_r = len2(sub2(pair[0].arc_outline[0].0, origin));
                 let inner_r = pair[1]
                     .arc_outline
                     .iter()
-                    .map(|&(p, _)| len2(p))
+                    .map(|&(p, _)| len2(sub2(p, origin)))
                     .fold(f64::INFINITY, f64::min);
                 let gap = inner_r - outer_r;
                 assert!(

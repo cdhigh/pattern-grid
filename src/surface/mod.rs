@@ -324,18 +324,26 @@ fn cap_center(cells: &mut Vec<CellCandidate>, d: Domain2D, cap: usize) {
     cells.truncate(cap);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn filter_cells_by_classify(
     ctx: &mut Context,
     input: &FaceInput,
     domain: Domain2D,
+    spec: &GridSpec,
     cap: usize,
     mut candidates: Vec<CellCandidate>,
     map: impl Fn(Vec2) -> Option<Vec3>,
     margin: f64,
 ) -> Result<Vec<CellCandidate>> {
+    let whole_seigaiha = spec.shape == CellShape::Seigaiha && spec.clip == CellClip::Whole;
+    let seigaiha_expected = if whole_seigaiha {
+        seigaiha_fan_count(&candidates)
+    } else {
+        0
+    };
     let name = &input.face.name;
     if candidates.len() <= 240 || candidates.len() <= cap {
-        return filter_probes(
+        let mut kept = filter_probes(
             ctx,
             input.body,
             name,
@@ -343,7 +351,11 @@ fn filter_cells_by_classify(
             map,
             margin,
             cap.max(1024),
-        );
+        )?;
+        if whole_seigaiha {
+            retain_whole_seigaiha_fans(&mut kept, seigaiha_expected);
+        }
+        return Ok(kept);
     }
 
     // Dense grids only probe centers. Visit the same stable distance order as
@@ -396,10 +408,14 @@ fn filter_cells_by_classify(
         // As with the sparse path, preserve generation order when no cap applies.
         accepted.sort_unstable();
     }
-    Ok(accepted
+    let mut kept: Vec<_> = accepted
         .into_iter()
         .map(|k| std::mem::take(&mut candidates[k]))
-        .collect())
+        .collect();
+    if whole_seigaiha {
+        retain_whole_seigaiha_fans(&mut kept, seigaiha_expected);
+    }
+    Ok(kept)
 }
 fn filter_probes(
     ctx: &mut Context,

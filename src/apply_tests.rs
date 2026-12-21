@@ -122,6 +122,16 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
             "layout {layout}"
         );
     }
+    let seigaiha = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"seigaiha"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(seigaiha.grid.clip, crate::cells::CellClip::Whole);
+    let hex = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"hexagon"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(hex.grid.clip, crate::cells::CellClip::Snap);
 }
 
 #[test]

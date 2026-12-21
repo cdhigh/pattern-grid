@@ -124,6 +124,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             ctx,
             i,
             domain,
+            &spec,
             p.max_cells,
             raw,
             |pt| {
@@ -185,6 +186,12 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 ..spec
             };
             let mut cells = generate_cells(centered(half, half), &s, margin.max(s.web * 0.5));
+            let whole_seigaiha = s.shape == CellShape::Seigaiha && s.clip == CellClip::Whole;
+            let seigaiha_expected = if whole_seigaiha {
+                seigaiha_fan_count(&cells)
+            } else {
+                0
+            };
             if full {
                 // Concentric generation already fits the entire outer circle inside the
                 // patch. A bounding circle around one sector can extend past it.
@@ -205,10 +212,16 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             if spherical_cut && convex {
                 cells.retain(|cell| cell.check_points.iter().all(|&q| len2(q) <= radius_limit));
             }
+            if whole_seigaiha {
+                retain_whole_seigaiha_fans(&mut cells, seigaiha_expected);
+            }
             if cells.is_empty() {
                 continue;
             }
             cells.truncate((cap / 6).max(1));
+            if whole_seigaiha {
+                retain_whole_seigaiha_fans(&mut cells, seigaiha_expected);
+            }
             let cut_to = if spherical_cut {
                 // A classified opening on this patch identifies the original near-side sphere.
                 map(b.x, b.y, d, r * r, cells[0].center).map(round3)

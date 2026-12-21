@@ -49,7 +49,14 @@ impl Params {
                 ));
             }
         };
-        let clip = match choice("clip", "snap") {
+        let clip = match choice(
+            "clip",
+            if shape == CellShape::Seigaiha {
+                "whole"
+            } else {
+                "snap"
+            },
+        ) {
             "snap" => CellClip::Snap,
             "whole" => CellClip::Whole,
             "free" => CellClip::Free,
