@@ -222,6 +222,7 @@ impl Domain {
         let mut candidates = Vec::with_capacity(32);
         let mut poly = Vec::with_capacity(16);
         let mut scratch = Vec::with_capacity(16);
+        let mut dist = Vec::with_capacity(16);
         for (i, &center) in seeds.iter().enumerate() {
             let [cx, cy] = center;
             let mut range = 2. * self.spacing;
@@ -281,13 +282,13 @@ impl Domain {
                                 if d2 < 1e-12 {
                                     return None;
                                 }
-                                let pos = candidates.partition_point(|&(dist, _)| dist <= d2);
-                                candidates.insert(pos, (d2, k));
+                                candidates.push((d2, k));
                             }
                             k = next[k];
                         }
                     }
                 }
+                candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let mut radius = max_r2(&poly);
                 for &(d2, k) in &candidates {
                     if d2 > 4. * radius + 1e-7 {
@@ -295,11 +296,12 @@ impl Domain {
                     }
                     let normal = mul(sub(points[k], center), 1. / d2.sqrt());
                     let rhs = dot(normal, add(center, points[k])) * 0.5;
-                    let mut dist = [0.; 64];
+                    dist.clear();
                     let mut any = false;
-                    for (v, d) in poly.iter().zip(&mut dist) {
-                        *d = dot(normal, v.point) - rhs;
-                        any |= *d > 1e-9;
+                    for v in &poly {
+                        let d = dot(normal, v.point) - rhs;
+                        any |= d > 1e-9;
+                        dist.push(d);
                     }
                     if !any {
                         continue;

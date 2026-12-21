@@ -449,6 +449,8 @@ fn validate(
 }
 
 struct Stats {
+    normals: Vec3,
+    centers: Vec3,
     n: Vec3,
     center: Vec3,
     lo: f64,
@@ -458,17 +460,13 @@ struct Stats {
     concave: bool,
 }
 impl Stats {
-    fn fit(items: &[WallCell]) -> Self {
-        let mut normals = [0.; 3];
-        let mut centers = [0.; 3];
-        let mut clearance = 1.0_f64;
-        let mut concave = false;
-        for it in items {
-            normals = add3(normals, it.mid.normal);
-            centers = add3(centers, it.mid.pos);
-            clearance = clearance.min(it.clearance);
-            concave |= it.mid.curvature < -0.015;
-        }
+    fn from_sums(
+        items: &[WallCell],
+        normals: Vec3,
+        centers: Vec3,
+        clearance: f64,
+        concave: bool,
+    ) -> Self {
         let n = norm3(normals).unwrap_or(items[0].mid.normal);
         let center = scale3(centers, 1. / items.len() as f64);
         let mut min_dot = 1.0_f64;
@@ -482,6 +480,8 @@ impl Stats {
             }
         }
         Self {
+            normals,
+            centers,
             n,
             center,
             lo,
@@ -490,6 +490,29 @@ impl Stats {
             clearance,
             concave,
         }
+    }
+    fn fit(items: &[WallCell]) -> Self {
+        let mut normals = [0.; 3];
+        let mut centers = [0.; 3];
+        let mut clearance = 1.0_f64;
+        let mut concave = false;
+        for it in items {
+            normals = add3(normals, it.mid.normal);
+            centers = add3(centers, it.mid.pos);
+            clearance = clearance.min(it.clearance);
+            concave |= it.mid.curvature < -0.015;
+        }
+        Self::from_sums(items, normals, centers, clearance, concave)
+    }
+    fn extend(&self, items: &[WallCell]) -> Self {
+        let last = items.last().unwrap();
+        Self::from_sums(
+            items,
+            add3(self.normals, last.mid.normal),
+            add3(self.centers, last.mid.pos),
+            self.clearance.min(last.clearance),
+            self.concave || last.mid.curvature < -0.015,
+        )
     }
     fn acceptable(&self, prev: &Self) -> bool {
         let (angle, relief) = if self.concave {
@@ -532,7 +555,7 @@ fn patches(
                 break;
             }
             let prev = cached.get_or_insert_with(|| Stats::fit(&valid[start..end]));
-            let next = Stats::fit(&valid[start..=end]);
+            let next = prev.extend(&valid[start..=end]);
             if !next.acceptable(prev) {
                 break;
             }
@@ -615,17 +638,18 @@ fn patches(
 // Measure projected lattice steps on gentle bends. On sharper bends only
 // adjacent cells along the straight extrusion axis can share a command.
 fn project_lattice(cells: &mut [CellCandidate], compress: bool) {
+    use std::rc::Rc;
     if !compress {
         for cell in cells {
             let Some(lat) = &mut cell.lattice else {
                 continue;
             };
             if lat.step_row[0].abs() < 1e-4 {
-                lat.group_key.push_str(&format!("_c{}", lat.col));
+                lat.group_key = Rc::from(format!("{}_c{}", lat.group_key, lat.col));
                 lat.col = 0;
                 lat.step_row[0] = 0.;
             } else if lat.step_col[0].abs() < 1e-4 {
-                lat.group_key.push_str(&format!("_r{}", lat.row));
+                lat.group_key = Rc::from(format!("{}_r{}", lat.group_key, lat.row));
                 lat.row = 0;
                 lat.step_col[0] = 0.;
             } else {
@@ -634,11 +658,11 @@ fn project_lattice(cells: &mut [CellCandidate], compress: bool) {
         }
         return;
     }
-    let mut sums: BTreeMap<String, [(Vec2, usize); 2]> = BTreeMap::new();
+    let mut sums: BTreeMap<Rc<str>, [(Vec2, usize); 2]> = BTreeMap::new();
     let mut positions = BTreeMap::new();
     for cell in cells.iter() {
         if let Some(l) = &cell.lattice {
-            positions.insert((l.group_key.as_str(), l.row, l.col), cell.center);
+            positions.insert((l.group_key.as_ref(), l.row, l.col), cell.center);
         }
     }
     for cell in cells.iter() {
@@ -647,11 +671,8 @@ fn project_lattice(cells: &mut [CellCandidate], compress: bool) {
             .into_iter()
             .enumerate()
         {
-            if let Some(&next) = positions.get(&(l.group_key.as_str(), r, c)) {
-                if !sums.contains_key(&l.group_key) {
-                    sums.insert(l.group_key.clone(), Default::default());
-                }
-                let acc = &mut sums.get_mut(&l.group_key).unwrap()[i];
+            if let Some(&next) = positions.get(&(l.group_key.as_ref(), r, c)) {
+                let acc = &mut sums.entry(Rc::clone(&l.group_key)).or_default()[i];
                 acc.0 = add2(acc.0, sub2(next, cell.center));
                 acc.1 += 1;
             }

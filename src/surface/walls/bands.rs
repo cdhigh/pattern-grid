@@ -38,6 +38,22 @@ impl Probe {
             base: w,
         }
     }
+    fn finish_depth(&mut self, fit: &Fit, limits: (f64, f64), depth: f64) {
+        self.gradient = fit.solve(1e-8).unwrap_or([0.; 2]);
+        let len = len2(self.gradient);
+        if len > 2.2 {
+            self.gradient = self.gradient.map(|v| v / len * 2.2)
+        }
+        for &p in &self.cell.check_points {
+            let w = self.at(p, limits);
+            self.low = self.low.min(w);
+            self.high = self.high.max(w);
+        }
+        let tip = (depth * 0.25).min(0.2);
+        self.floor = (self.w - depth).min(self.low - tip);
+        self.top = (self.w + depth).max(self.high + tip);
+        self.base = self.low - depth.clamp(1.2, 2.5);
+    }
     fn set_depth(
         &mut self,
         measured: &[(Vec2, f64)],
@@ -53,20 +69,7 @@ impl Probe {
                 fit.add(delta, height - self.w, 1. / (d2 + 1.));
             }
         }
-        self.gradient = fit.solve(1e-8).unwrap_or([0.; 2]);
-        let len = len2(self.gradient);
-        if len > 2.2 {
-            self.gradient = self.gradient.map(|v| v / len * 2.2)
-        }
-        for &p in &self.cell.check_points {
-            let w = self.at(p, limits);
-            self.low = self.low.min(w);
-            self.high = self.high.max(w);
-        }
-        let tip = (depth * 0.25).min(0.2);
-        self.floor = (self.w - depth).min(self.low - tip);
-        self.top = (self.w + depth).max(self.high + tip);
-        self.base = self.low - depth.clamp(1.2, 2.5);
+        self.finish_depth(&fit, limits, depth);
     }
 }
 
@@ -180,9 +183,60 @@ impl Surface<'_> {
             max = max.max(p.w);
         }
         let limits = (min - 1.5, max + 1.5);
-        let radius = ((self.spec.size + self.spec.web).max(4.) * 2.5).powi(2);
-        for p in &mut probes {
-            p.set_depth(&self.measured, radius, limits, params.depth);
+        let radius_len = (self.spec.size + self.spec.web).max(4.) * 2.5;
+        let radius = radius_len * radius_len;
+        if self.measured.len() > 64 {
+            let inv = 1. / radius_len.max(1e-3);
+            let mut b = empty_box();
+            for &(p, _) in &self.measured {
+                include_point(&mut b, p, 0.);
+            }
+            let cols = ((b.u_max - b.u_min) * inv) as usize + 1;
+            let rows = ((b.v_max - b.v_min) * inv) as usize + 1;
+            if let Some(area) = cols.checked_mul(rows)
+                && area <= 65_536
+            {
+                let mut grid = vec![Vec::new(); area];
+                let cell_of = |[u, v]: Vec2| {
+                    (
+                        (((u - b.u_min) * inv).floor().max(0.) as usize).min(cols - 1),
+                        (((v - b.v_min) * inv).floor().max(0.) as usize).min(rows - 1),
+                    )
+                };
+                for (idx, &(p, _)) in self.measured.iter().enumerate() {
+                    let (gx, gy) = cell_of(p);
+                    grid[gy * cols + gx].push(idx);
+                }
+                let mut nearby = Vec::with_capacity(64);
+                for probe in &mut probes {
+                    let (bx, by) = cell_of(probe.cell.center);
+                    nearby.clear();
+                    for gy in by.saturating_sub(1)..=(by + 1).min(rows - 1) {
+                        for gx in bx.saturating_sub(1)..=(bx + 1).min(cols - 1) {
+                            nearby.extend_from_slice(&grid[gy * cols + gx]);
+                        }
+                    }
+                    nearby.sort_unstable();
+                    let mut fit = Fit::default();
+                    for &idx in &nearby {
+                        let (p, height) = self.measured[idx];
+                        let delta = sub2(p, probe.cell.center);
+                        let d2 = dot2(delta, delta);
+                        if d2 >= 1e-4 && d2 <= radius {
+                            fit.add(delta, height - probe.w, 1. / (d2 + 1.));
+                        }
+                    }
+                    probe.finish_depth(&fit, limits, params.depth);
+                }
+            } else {
+                for p in &mut probes {
+                    p.set_depth(&self.measured, radius, limits, params.depth);
+                }
+            }
+        } else {
+            for p in &mut probes {
+                p.set_depth(&self.measured, radius, limits, params.depth);
+            }
         }
         let caps = Cap::collect(input, self.refs);
         let pad = (params.margin * 0.45).clamp(0.45, 0.85);

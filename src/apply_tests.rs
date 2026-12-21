@@ -5,6 +5,7 @@ use crate::host::Error;
 struct Model {
     reject_inner: bool,
     sphere: bool,
+    mixed: bool,
     preview: bool,
     cancel: bool,
     fail: bool,
@@ -42,6 +43,16 @@ impl Runtime for Model {
         self.commands.push((cmd.into(), v.clone()));
         let result = match cmd {
             "plugin.preview" => json!({"preview":self.preview}),
+            "model.faces" if self.mixed => json!({"faces":[
+                {
+                    "index":1,"name":"top","point":[20,15,4],"area":1200.,"surface_type":"plane",
+                    "centroid":[20,15,4],"plane_normal":[0,0,1]
+                },
+                {
+                    "index":2,"name":"wall","point":[20,0,20],"area":5026.5482,"surface_type":"cylinder",
+                    "centroid":[0,0,20],"cylinder":{"origin":[0,0,0],"axis":[0,0,1],"radius":20.}
+                }
+            ]}),
             "model.faces" if self.sphere => json!({"faces":[{
                 "index":1,"name":"top","point":[0,0,24],"area":7200.,"surface_type":"sphere",
                 "centroid":[0,0,0],"sphere":{"center":[0,0,0],"radius":24.}
@@ -50,6 +61,22 @@ impl Runtime for Model {
                 "index":1,"name":"top","point":[20,15,4],"area":1200.,"surface_type":"plane",
                 "centroid":[20,15,4],"plane_normal":[0,0,1]
             }]}),
+            "model.edges" if self.mixed => {
+                let pts = [[0, 0, 4], [40, 0, 4], [40, 30, 4], [0, 30, 4]];
+                let mut edges: Vec<_> = (0..4).map(|k| {
+                    let a = pts[k];
+                    let b = pts[(k + 1) % 4];
+                    json!({"index":k,"name":format!("top|other~{k}"),"length":if k%2==0{40}else{30},
+                        "start":a,"mid":[(a[0]+b[0])/2,(a[1]+b[1])/2,4],"end":b})
+                }).collect();
+                for (idx, z) in [(4, 0.), (5, 40.)] {
+                    edges.push(json!({
+                        "index": idx, "name": format!("wall|cap~{idx}"), "length": std::f64::consts::TAU * 20.,
+                        "start": [20., 0., z], "mid": [-20., 0., z], "end": [20., 0., z]
+                    }));
+                }
+                json!({"edges": edges})
+            }
             "model.edges" if self.sphere => json!({"edges": []}),
             "model.edges" => {
                 let pts = [[0, 0, 4], [40, 0, 4], [40, 30, 4], [0, 30, 4]];
@@ -164,6 +191,9 @@ fn procedural_sphere_previews_a_solid_sample_and_run_respects_cut_depth() {
             assert_eq!(preview.count("sketch.arc.three_point"), 4);
             assert_eq!(preview.count("sketch.pattern.circular"), 2);
             assert_eq!(preview.first("sketch.pattern.circular")["count"], 8);
+        } else if shape == "seigaiha" {
+            assert_eq!(out["total_cells"], 4, "{shape}");
+            assert!(preview.count("sketch.arc.three_point") >= 2, "{shape}");
         } else {
             assert_eq!(out["total_cells"], 4, "{shape}");
             assert!((1..=4).contains(&preview.count("sketch.line")), "{shape}");
@@ -288,7 +318,33 @@ fn preview_and_commit_agree_on_regular_grid() {
     assert_eq!(preview.count("sketch.insert_dxf"), 0);
     assert!(preview.count("sketch.pattern.rectangular") > 0);
     assert_eq!(commit.count("sketch.insert_dxf"), 1);
-    assert_eq!(commit.first("solid.emboss")["mode"], "deboss");
+    assert_eq!(commit.count("solid.emboss"), 0);
+    assert_eq!(commit.first("solid.extrude")["operation"], "cut");
+    assert_eq!(commit.first("solid.extrude")["distance"], 2.5);
+}
+#[test]
+fn plane_uses_extrude_while_cylinder_keeps_emboss() {
+    let mut model = Model {
+        mixed: true,
+        ..Default::default()
+    };
+    let out = apply(
+        &mut model,
+        json!({
+            "faces": [{"body": "A", "name": "top"}, {"body": "A", "name": "wall"}],
+            "shape": "circle",
+            "size": 8,
+            "depth": 2
+        }),
+    );
+    assert_eq!(out["faces_processed"], 2);
+    assert_eq!(out["details"][0]["method"], "extrude");
+    assert_eq!(out["details"][1]["method"], "emboss");
+    assert_eq!(model.count("solid.extrude"), 1);
+    assert_eq!(model.count("solid.emboss"), 1);
+    assert_eq!(model.first("solid.extrude")["operation"], "cut");
+    assert_eq!(model.first("solid.extrude")["distance"], 2.5);
+    assert_eq!(model.first("solid.emboss")["mode"], "deboss");
 }
 #[test]
 fn reports_cancellation_and_kernel_failures() {
@@ -305,7 +361,7 @@ fn reports_cancellation_and_kernel_failures() {
     model.cancel = false;
     model.fail = true;
     assert!(
-        matches!(execute(&mut model,"apply",raw),Err(Error::CommandFailed(e)) if e.command=="solid.emboss")
+        matches!(execute(&mut model,"apply",raw),Err(Error::CommandFailed(e)) if e.command=="solid.extrude")
     );
 }
 #[test]

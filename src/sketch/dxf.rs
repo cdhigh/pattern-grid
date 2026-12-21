@@ -5,7 +5,7 @@ use crate::{
     math::{add2, js_round},
 };
 use serde::Serialize;
-use std::{f64::consts::PI, fmt::Write};
+use std::f64::consts::PI;
 
 const HEADER: &str =
     "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
@@ -91,16 +91,32 @@ fn quantize(x: f64) -> i64 {
     }
 }
 
+#[inline]
+fn push_u64(out: &mut String, mut n: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = 20;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    // Safety: buf[i..] contains only ASCII digits '0'..='9'.
+    out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
 fn number(out: &mut String, n: i64) {
     if n < 0 {
         out.push('-')
     }
     let units = n.unsigned_abs();
-    write!(out, "{}", units / 1_000_000).unwrap();
-    let mut frac = units % 1_000_000;
+    push_u64(out, units / 1_000_000);
+    let mut frac = (units % 1_000_000) as u32;
     if frac != 0 {
         out.push('.');
-        let mut place = 100_000;
+        let mut place = 100_000u32;
         while frac != 0 {
             out.push((b'0' + (frac / place) as u8) as char);
             frac %= place;
@@ -157,7 +173,9 @@ fn append(out: &mut String, buf: &mut Vec<[i64; 2]>, cell: CellCandidate) {
         }
         CellKind::FreePoly => {
             if !cell.arc_outline.is_empty() {
-                writeln!(out, "0\nLWPOLYLINE\n70\n1\n90\n{}", cell.arc_outline.len()).unwrap();
+                out.push_str("0\nLWPOLYLINE\n70\n1\n90\n");
+                push_u64(out, cell.arc_outline.len() as u64);
+                out.push('\n');
                 for (point, bulge) in cell.arc_outline {
                     vertex(out, point.map(quantize));
                     if bulge != 0. {
@@ -190,7 +208,9 @@ fn append(out: &mut String, buf: &mut Vec<[i64; 2]>, cell: CellCandidate) {
             if buf.len() < 3 {
                 return;
             }
-            writeln!(out, "0\nLWPOLYLINE\n70\n1\n90\n{}", buf.len()).unwrap();
+            out.push_str("0\nLWPOLYLINE\n70\n1\n90\n");
+            push_u64(out, buf.len() as u64);
+            out.push('\n');
             for &p in buf.iter() {
                 vertex(out, p)
             }

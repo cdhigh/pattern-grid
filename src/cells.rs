@@ -1,7 +1,10 @@
 //! Cell geometry and lattice layout in sketch coordinates (millimetres).
 use crate::math::*;
 use serde::{Deserialize, Serialize};
-use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
+use std::{
+    f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2},
+    rc::Rc,
+};
 
 mod clip;
 mod concentric;
@@ -121,13 +124,24 @@ pub enum CellKind {
     FreePoly,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Lattice {
-    pub group_key: String,
+    pub group_key: Rc<str>,
     pub row: i32,
     pub col: i32,
     pub step_col: Vec2,
     pub step_row: Vec2,
+}
+impl Default for Lattice {
+    fn default() -> Self {
+        Self {
+            group_key: Rc::from(""),
+            row: 0,
+            col: 0,
+            step_col: [0.; 2],
+            step_row: [0.; 2],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -426,7 +440,7 @@ fn phase(span: f64, extent: f64, pitch: f64) -> f64 {
 /// cells whose bounding circles intersect the approximate sketch domain.
 struct Template {
     cell: CellCandidate,
-    keys: [String; 2],
+    keys: [Rc<str>; 2],
     bbox: Domain2D,
 }
 
@@ -444,7 +458,7 @@ impl Template {
         };
         Self {
             cell,
-            keys: [format!("{key}_0"), format!("{key}_1")],
+            keys: [Rc::from(format!("{key}_0")), Rc::from(format!("{key}_1"))],
             bbox,
         }
     }

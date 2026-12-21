@@ -142,7 +142,7 @@ fn check(
     let plan = match kind {
         Kind::Cylinder => cylinder(&mut ctx, &input, &p),
         Kind::Cone => cone(&mut ctx, &input, &p),
-        Kind::Sphere => sphere(&mut ctx, &input, &p),
+        Kind::Sphere => sphere(&mut ctx, &input, &p, false),
         Kind::Torus => torus(&mut ctx, &input, &p),
         _ => unreachable!(),
     }

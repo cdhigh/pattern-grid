@@ -1,9 +1,9 @@
 //! Preview two spherical ring bands using one exact sketch sector per complete band.
-use super::preview::{Reply, draw_cell};
+use super::preview::{draw_arc_outline, draw_cell};
 use crate::{
     cells::CellCandidate,
-    host::{Host, Result, failure},
-    math::{Vec2, len2, round2, sub2},
+    host::{Host, Result},
+    math::len2,
 };
 use serde_json::json;
 
@@ -46,36 +46,7 @@ pub(super) fn emit(host: &mut Host, bands: Vec<Band>, mut budget: usize) -> Resu
         let calls = band.calls();
         match band {
             Band::Complete { seed, spokes } if budget >= calls => {
-                let mut curves = Vec::with_capacity(seed.arc_outline.len());
-                for ((a, bulge), (b, _)) in seed
-                    .arc_outline
-                    .iter()
-                    .copied()
-                    .zip(seed.arc_outline.iter().copied().cycle().skip(1))
-                {
-                    let (command, args) = if bulge == 0. {
-                        (
-                            "sketch.line",
-                            json!({"points":[round2(a),round2(b)],"connect":false}),
-                        )
-                    } else {
-                        let [dx, dy] = sub2(b, a);
-                        let through: Vec2 = [
-                            (a[0] + b[0] + bulge * dy) * 0.5,
-                            (a[1] + b[1] - bulge * dx) * 0.5,
-                        ];
-                        (
-                            "sketch.arc.three_point",
-                            json!({"start":round2(a),"through":round2(through),"end":round2(b),"connect":false}),
-                        )
-                    };
-                    let reply: Reply = host.run(command, &args)?;
-                    let ids = reply.into_curves(false);
-                    if ids.is_empty() {
-                        return Err(failure(command, "No curve created for the ring preview"));
-                    }
-                    curves.extend(ids);
-                }
+                let curves = draw_arc_outline(&seed.arc_outline, host)?;
                 if spokes > 1 {
                     host.send(
                         "sketch.pattern.circular",

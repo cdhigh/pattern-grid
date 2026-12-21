@@ -226,6 +226,7 @@ pub fn clip_cells_to_boundary(
     };
     let poly = ccw(outer);
     let convex = is_convex_ccw2(&poly);
+    let outer_bbox = (!convex).then(|| bounds(&poly));
     let planes = half_planes(&poly, &candidates, spec, margin, skip_x);
     let holes: Vec<_> = holes
         .iter()
@@ -255,6 +256,9 @@ pub fn clip_cells_to_boundary(
     };
     let mut crossing = Vec::new();
     let mut scratch = Vec::new();
+    let mut exits = Vec::new();
+    let mut entries = Vec::new();
+    let mut segs = Vec::new();
     let mut out = Vec::with_capacity(candidates.len());
     'cell: for mut cell in candidates {
         let r = cell.outer_radius;
@@ -280,8 +284,14 @@ pub fn clip_cells_to_boundary(
                 }
             }
         } else {
+            let b = outer_bbox.unwrap();
             inside = cell.check_points.iter().all(|&p| {
-                point_in_poly2(&poly, p) && !poly_edge_within_dist2(&poly, p, hole_margin)
+                p[0] >= b.u_min
+                    && p[0] <= b.u_max
+                    && p[1] >= b.v_min
+                    && p[1] <= b.v_max
+                    && point_in_poly2(&poly, p)
+                    && !poly_edge_within_dist2(&poly, p, hole_margin)
             });
         }
         let holes_clear = clear(cell.center, &cell.check_points);
@@ -305,7 +315,13 @@ pub fn clip_cells_to_boundary(
         }
 
         if !inside && !convex {
-            if !point_in_poly2(&poly, cell.center) && !poly_edge_within_dist2(&poly, cell.center, r)
+            let b = outer_bbox.unwrap();
+            if cell.center[0] < b.u_min - r
+                || cell.center[0] > b.u_max + r
+                || cell.center[1] < b.v_min - r
+                || cell.center[1] > b.v_max + r
+                || (!point_in_poly2(&poly, cell.center)
+                    && !poly_edge_within_dist2(&poly, cell.center, r))
             {
                 continue;
             }
@@ -319,54 +335,54 @@ pub fn clip_cells_to_boundary(
             }
         }
         let mut clipped = convex_polygon(&mut cell);
-        let clip_guard = |poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>, normal: Vec2, rhs: f64| {
-            if spec.shape == CellShape::Seigaiha {
-                // Collect alternating exit/entry coordinates along the cut line.
-                // Four crossings stay one simple loop when the two cut segments
-                // are disjoint (e.g. a bottom-clipped rainbow arch), and split
-                // into disconnected lobes with a bridge only when they overlap.
-                let tangent = [-normal[1], normal[0]];
-                let mut exits = Vec::new();
-                let mut entries = Vec::new();
-                let mut first_is_exit = None;
-                for (a, b) in edges2(poly) {
-                    let da = dot2(a, normal) - rhs;
-                    let db = dot2(b, normal) - rhs;
-                    let a_in = da <= 1e-9;
-                    let b_in = db <= 1e-9;
-                    if a_in != b_in {
-                        let t = da / (da - db);
-                        let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-                        let u = dot2(hit, tangent);
-                        first_is_exit.get_or_insert(a_in);
-                        if a_in {
-                            exits.push(u);
-                        } else {
-                            entries.push(u);
+        let mut clip_guard =
+            |poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>, normal: Vec2, rhs: f64| {
+                if spec.shape == CellShape::Seigaiha {
+                    // Collect alternating exit/entry coordinates along the cut line.
+                    // Four crossings stay one simple loop when the two cut segments
+                    // are disjoint (e.g. a bottom-clipped rainbow arch), and split
+                    // into disconnected lobes with a bridge only when they overlap.
+                    let tangent = [-normal[1], normal[0]];
+                    exits.clear();
+                    entries.clear();
+                    let mut first_is_exit = None;
+                    for (a, b) in edges2(poly) {
+                        let da = dot2(a, normal) - rhs;
+                        let db = dot2(b, normal) - rhs;
+                        let a_in = da <= 1e-9;
+                        let b_in = db <= 1e-9;
+                        if a_in != b_in {
+                            let t = da / (da - db);
+                            let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                            let u = dot2(hit, tangent);
+                            first_is_exit.get_or_insert(a_in);
+                            if a_in {
+                                exits.push(u);
+                            } else {
+                                entries.push(u);
+                            }
                         }
                     }
-                }
-                if exits.len() > 1 && exits.len() == entries.len() {
-                    let shift = usize::from(first_is_exit == Some(false));
-                    let segs: Vec<(f64, f64)> = (0..exits.len())
-                        .map(|i| {
+                    if exits.len() > 1 && exits.len() == entries.len() {
+                        let shift = usize::from(first_is_exit == Some(false));
+                        segs.clear();
+                        for i in 0..exits.len() {
                             let a = exits[i];
                             let b = entries[(i + shift) % entries.len()];
-                            (a.min(b), a.max(b))
-                        })
-                        .collect();
-                    for (i, &(a0, a1)) in segs.iter().enumerate() {
-                        for &(b0, b1) in &segs[i + 1..] {
-                            if a1 > b0 + 1e-6 && b1 > a0 + 1e-6 {
-                                return false;
+                            segs.push((a.min(b), a.max(b)));
+                        }
+                        for (i, &(a0, a1)) in segs.iter().enumerate() {
+                            for &(b0, b1) in &segs[i + 1..] {
+                                if a1 > b0 + 1e-6 && b1 > a0 + 1e-6 {
+                                    return false;
+                                }
                             }
                         }
                     }
                 }
-            }
-            clip_in_place(poly, scratch, normal, rhs);
-            !poly.is_empty()
-        };
+                clip_in_place(poly, scratch, normal, rhs);
+                !poly.is_empty()
+            };
         if !inside {
             for hp in &crossing {
                 if !clip_guard(&mut clipped, &mut scratch, hp.normal, hp.rhs) {
@@ -427,7 +443,10 @@ pub fn clip_cells_to_boundary(
 
         // Only group clipped cells with the same relative outline to 0.01 mm.
         if let Some(lat) = &mut cell.lattice {
-            let mut key = format!("clip_{}_", lat.group_key);
+            let mut key = String::with_capacity(lat.group_key.len() + 6 + clipped.len() * 12);
+            key.push_str("clip_");
+            key.push_str(&lat.group_key);
+            key.push('_');
             for (i, &p) in clipped.iter().enumerate() {
                 if i > 0 {
                     key.push(';');
@@ -435,7 +454,7 @@ pub fn clip_cells_to_boundary(
                 let [x, y] = sub2(p, center).map(|v| js_round(v * 100.) as i64);
                 write!(key, "{x},{y}").unwrap();
             }
-            lat.group_key = key;
+            lat.group_key = std::rc::Rc::from(key);
         }
         cell.kind = CellKind::FreePoly;
         cell.center = center;

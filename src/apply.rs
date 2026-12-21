@@ -124,15 +124,20 @@ fn apply_feature(
         } else {
             (op.cut_distance, None)
         }
-    } else if p.straight {
+    } else if p.straight || plan.kind == Kind::Plane {
         let flat = matches!(plan.kind, Kind::Plane | Kind::Freeform);
         let c = plan.plane_clearance;
         let relief = plan.surface_relief;
         let sweep = plan.extrude_sweep_distance;
         if p.raised {
+            let embed = if p.straight {
+                1.
+            } else {
+                (p.depth * 0.2).clamp(0.1, 0.5)
+            };
             (
                 if flat {
-                    p.depth + relief + 1.
+                    p.depth + relief + embed
                 } else {
                     p.depth + (sweep * 0.4).max(3.)
                 },
@@ -213,7 +218,7 @@ pub fn execute(runtime: &mut dyn Runtime, entry: &str, raw: &str) -> Result<Stri
     host.check()?;
     let preview = host.run::<Value>("plugin.preview", &json!({}))?["preview"] == true;
     host.progress(0., "Analyzing selected faces...");
-    let faces = prepare(&mut host, &p)?;
+    let faces = prepare(&mut host, &p, preview)?;
     let faces: Vec<_> = faces
         .into_iter()
         .map(|data| FaceJobs::new(data, preview, &p.grid))
@@ -278,7 +283,8 @@ pub fn execute(runtime: &mut dyn Runtime, entry: &str, raw: &str) -> Result<Stri
         }
         if done > 0 {
             let free = data.plan.kind == Kind::Freeform;
-            let method = match (multi, free, p.straight) {
+            let extrude = p.straight || data.plan.kind == Kind::Plane;
+            let method = match (multi, free, extrude) {
                 (true, true, _) => "banded_extrude",
                 (true, false, _) => "multi_ring_extrude",
                 (false, _, true) => "extrude",

@@ -12,6 +12,9 @@ struct Junction {
     edges: [usize; 3],
     directions: [Vec2; 3],
     costs: [f64; 3],
+    /// For each stem choice `s`, `[x, y, z]` where `y, z` are the two cells
+    /// separated by `edges[s]` and `x` is the third cell across the through-line.
+    triples: [[usize; 3]; 3],
 }
 impl Junction {
     fn new(g: &Graph, v: usize) -> Self {
@@ -31,10 +34,22 @@ impl Junction {
             let gap = (PHI_MIN - phi).max(0.);
             2.5 * dev * dev + 6. * gap * gap
         });
+        let triples = std::array::from_fn(|s| {
+            let edge = g.edges[edges[s]];
+            let (y, z) = (edge.left, edge.right);
+            let other = g.edges[edges[usize::from(s == 0)]];
+            let x = if other.left == y || other.left == z {
+                other.right
+            } else {
+                other.left
+            };
+            [x, y, z]
+        });
         Self {
             edges,
             directions,
             costs,
+            triples,
         }
     }
 }
@@ -155,14 +170,17 @@ pub(super) fn solve(g: &Graph, rand: &mut dyn FnMut() -> f64) -> Option<(Vec<Vec
 }
 
 impl Solver<'_> {
+    #[inline]
     fn through(&self, v: usize, e: usize) -> Option<usize> {
+        const OTHER: [[usize; 2]; 3] = [[1, 2], [2, 0], [0, 1]];
         let j = self.junctions[v].as_ref()?;
         let stem = self.stems[v];
         if j.edges[stem] == e {
             return None;
         }
-        let a = j.edges[(stem + 1) % 3];
-        Some(if a == e { j.edges[(stem + 2) % 3] } else { a })
+        let [a, b] = OTHER[stem];
+        let ea = j.edges[a];
+        Some(if ea == e { j.edges[b] } else { ea })
     }
 
     fn walk(&mut self, start: usize) -> bool {
@@ -696,9 +714,9 @@ impl Solver<'_> {
             let bad = std::mem::take(&mut search.found);
             count = bad.len();
             let mut changed = false;
-            for group in bad {
+            for (len, group) in bad {
                 let mut vs = Vec::new();
-                for c in group {
+                for &c in &group[..len] {
                     for im in &g.cells[c] {
                         if g.vertices[im.id].kind == 0 && !vs.contains(&im.id) {
                             vs.push(im.id)
@@ -791,7 +809,7 @@ struct Unions {
     member: Vec<bool>,
     forbid: Vec<bool>,
     group: Vec<usize>,
-    found: Vec<Vec<usize>>,
+    found: Vec<(usize, [usize; UNION_LIMIT])>,
 }
 impl Unions {
     fn new(n: usize) -> Self {
@@ -831,18 +849,10 @@ impl Unions {
             for im in &s.g.cells[c] {
                 let v = im.id;
                 let Some(j) = &s.junctions[v] else { continue };
-                let stem = s.stems[v];
-                let edge = s.g.edges[j.edges[stem]];
-                let (y, z) = (edge.left, edge.right);
+                let [x, y, z] = j.triples[s.stems[v]];
                 if self.member[y] == self.member[z] {
                     continue;
                 }
-                let other = s.g.edges[j.edges[usize::from(stem == 0)]];
-                let x = if other.left == y || other.left == z {
-                    other.right
-                } else {
-                    other.left
-                };
                 if self.member[x] {
                     let missing = if self.member[y] { z } else { y };
                     if self.group.len() < self.limit && missing >= min && !self.forbid[missing] {
@@ -853,10 +863,13 @@ impl Unions {
             }
         }
         if self.group.len() >= 3 {
-            let mut key = self.group.clone();
-            key.sort_unstable();
-            if !self.found.contains(&key) {
-                self.found.push(key)
+            let len = self.group.len();
+            let mut key = [0usize; UNION_LIMIT];
+            key[..len].copy_from_slice(&self.group);
+            key[..len].sort_unstable();
+            let entry = (len, key);
+            if !self.found.contains(&entry) {
+                self.found.push(entry)
             }
             return;
         }

@@ -141,7 +141,7 @@ pub struct Prepared {
     pub plan: Plan,
 }
 
-pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
+pub fn prepare(host: &mut Host, params: &Params, preview: bool) -> Result<Vec<Prepared>> {
     #[derive(Deserialize)]
     struct Faces {
         faces: Vec<ModelFace>,
@@ -228,7 +228,7 @@ pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
             all_faces,
             all_edges,
         };
-        let mut plan = analyze(&mut ctx, &input, params)?;
+        let mut plan = analyze(&mut ctx, &input, params, preview)?;
         if plan
             .ops
             .as_ref()
@@ -275,12 +275,12 @@ pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
     Ok(prepared)
 }
 
-fn analyze(ctx: &mut Context, input: &FaceInput, p: &Params) -> Result<Plan> {
+fn analyze(ctx: &mut Context, input: &FaceInput, p: &Params, preview: bool) -> Result<Plan> {
     let face = input.face;
     match face.surface_type.as_str() {
         "cylinder" if face.cylinder.is_some() && !p.straight => analytic::cylinder(ctx, input, p),
         "cone" if face.cone.is_some() => analytic::cone(ctx, input, p),
-        "sphere" if face.sphere.is_some() => analytic::sphere(ctx, input, p),
+        "sphere" if face.sphere.is_some() => analytic::sphere(ctx, input, p, preview),
         "torus" if face.torus.is_some() => analytic::torus(ctx, input, p),
         _ => {
             if face.surface_type != "plane" && !p.straight {

@@ -85,8 +85,12 @@ impl Image {
     fn new(id: usize) -> Self {
         Self { id, x: 0, y: 0 }
     }
+    #[inline]
     fn at(self, p: &[Vec2], d: &Domain) -> Vec2 {
         let [x, y] = p[self.id];
+        if self.x == 0 && self.y == 0 {
+            return [x, y];
+        }
         [
             x + self.x as f64 * d.w + self.y as f64 * d.shift,
             y + self.y as f64 * d.h,

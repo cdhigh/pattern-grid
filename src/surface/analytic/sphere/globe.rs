@@ -133,11 +133,18 @@ fn outline(poly: &[Vec3], b: Basis, r: f64, web: f64, min_cos: f64) -> Vec<Vec2>
     points
 }
 
-fn clip_floor(points: &mut Vec<Vec2>, b: Basis, dir: Vec3, normals: &[Vec3], floor: f64, web: f64) {
+fn clip_floor(
+    points: &mut Vec<Vec2>,
+    scratch: &mut Vec<Vec2>,
+    b: Basis,
+    dir: Vec3,
+    normals: &[Vec3],
+    floor: f64,
+    web: f64,
+) {
     let gap = (0.15 * web).min(floor * 0.025);
     let floor2 = floor * floor;
     let mut convex = false;
-    let mut scratch = vec![];
     for &n in normals {
         let tilt = dot3(n, dir);
         if tilt <= 1e-9 {
@@ -158,7 +165,7 @@ fn clip_floor(points: &mut Vec<Vec2>, b: Basis, dir: Vec3, normals: &[Vec3], flo
                 let length = len2(delta);
                 if length > 1e-9 {
                     let rhs = [delta[1] / length, -delta[0] / length];
-                    clip_in_place(points, &mut scratch, rhs, dot2(rhs, a));
+                    clip_in_place(points, scratch, rhs, dot2(rhs, a));
                 }
             }
             convex = true;
@@ -184,7 +191,7 @@ fn clip_floor(points: &mut Vec<Vec2>, b: Basis, dir: Vec3, normals: &[Vec3], flo
                 scratch.push(b);
             }
         }
-        std::mem::swap(points, &mut scratch);
+        std::mem::swap(points, scratch);
     }
     // Remove tiny segments made when the floor crosses a sampled vertex.
     if convex {
@@ -221,12 +228,24 @@ fn fibonacci_openings(r: f64, spec: &GridSpec, cap: usize) -> Result<Vec<Opening
     let half_web = 0.5 * spec.web / r;
     let target = 0.5 * spec.size / r;
     let mut openings = Vec::with_capacity(count);
+    let side_sc: [(f64, f64); SIDES] =
+        std::array::from_fn(|k| (k as f64 * TAU / SIDES as f64).sin_cos());
     for (i, &site) in sites.iter().enumerate() {
+        // Sites are strictly ordered by decreasing z: |z_j - z_i| <= ||site - other|| = sqrt(2 - 2*dot).
         let mut max_dot = -1_f64;
-        for (j, &other) in sites.iter().enumerate() {
-            if j != i {
-                max_dot = max_dot.max(dot3(site, other));
+        for j in (0..i).rev() {
+            let dz = sites[j][2] - site[2];
+            if 1. - 0.5 * dz * dz <= max_dot {
+                break;
             }
+            max_dot = max_dot.max(dot3(site, sites[j]));
+        }
+        for &other in &sites[i + 1..] {
+            let dz = site[2] - other[2];
+            if 1. - 0.5 * dz * dz <= max_dot {
+                break;
+            }
+            max_dot = max_dot.max(dot3(site, other));
         }
         let nearest = max_dot.clamp(-1., 1.).acos();
         let alpha = target.min(0.5 * nearest - half_web).min(0.45 * PI);
@@ -235,20 +254,22 @@ fn fibonacci_openings(r: f64, spec: &GridSpec, cap: usize) -> Result<Vec<Opening
         }
         let b = ortho_basis(site);
         let (sa, ca) = alpha.sin_cos();
-        let outline = (0..SIDES)
-            .map(|k| {
-                let (s, c) = (k as f64 * TAU / SIDES as f64).sin_cos();
-                add3(
-                    scale3(site, ca),
-                    scale3(add3(scale3(b.x, c), scale3(b.y, s)), sa),
-                )
-            })
+        let center_ca = scale3(site, ca);
+        let bx_sa = scale3(b.x, sa);
+        let by_sa = scale3(b.y, sa);
+        let outline = side_sc
+            .iter()
+            .map(|&(s, c)| add3(center_ca, add3(scale3(bx_sa, c), scale3(by_sa, s))))
             .collect();
         let cos_limit = (2. * nearest).min(PI).cos();
-        let inward_normals = sites
+        let dz_max = (2. * (1. - cos_limit)).max(0.).sqrt() + 1e-12;
+        let span = (dz_max * count as f64 * 0.5).ceil() as usize + 1;
+        let lo = i.saturating_sub(span);
+        let hi = (i + span).min(count - 1);
+        let inward_normals = sites[lo..=hi]
             .iter()
             .enumerate()
-            .filter(|&(j, &other)| j != i && dot3(site, other) >= cos_limit)
+            .filter(|&(off, &other)| lo + off != i && dot3(site, other) >= cos_limit)
             .filter_map(|(_, &other)| norm3(sub3(site, other)))
             .collect();
         openings.push(Opening {
@@ -312,6 +333,7 @@ pub(super) fn layout(
     let polygons = openings(r, spec, p.multi_cap())?;
     ctx.check()?;
     let batches = batch_openings(polygons, &dirs, min_cos, max_batches)?;
+    let mut scratch = Vec::with_capacity(64);
     batches
         .into_iter()
         .map(|batch| {
@@ -328,7 +350,15 @@ pub(super) fn layout(
                 .map(|opening| {
                     let mut vertices = outline(&opening.outline, b, r, spec.web, batch.min_cos);
                     if inward {
-                        clip_floor(&mut vertices, b, batch.dir, &opening.inward_normals, r - p.depth, spec.web);
+                        clip_floor(
+                            &mut vertices,
+                            &mut scratch,
+                            b,
+                            batch.dir,
+                            &opening.inward_normals,
+                            r - p.depth,
+                            spec.web,
+                        );
                     }
                     if poly_area2(&vertices) < 0.0001 {
                         return Err(invalid("depth", "This depth leaves too little room for an opening. Reduce Depth or Web."));
@@ -389,6 +419,7 @@ mod tests {
                     let old = poly_area2(&poly);
                     clip_floor(
                         &mut poly,
+                        &mut Vec::new(),
                         b,
                         batch.dir,
                         &opening.inward_normals,

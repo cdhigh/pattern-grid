@@ -222,15 +222,17 @@ impl Fit<'_> {
         let inv = g.d.inv;
         let inv2 = inv * inv;
         let soft = g.d.min_edge * 1.2;
-        let (mut area, mut energy, mut valid) = (0., 0., true);
-        let mut edges = [([0.; 2], 0.); 64];
+        let neg_cos_soft = -SOFT_ANGLE.cos();
+        let (mut area, mut energy, mut angle_energy, mut valid) = (0., 0., 0., true);
         let mut p = cell[0].at(&self.points, &g.d);
-        for (idx, (&v, &next)) in cell.iter().zip(cell.iter().cycle().skip(1)).enumerate() {
+        let p_last = cell[cell.len() - 1].at(&self.points, &g.d);
+        let last_delta = sub(p, p_last);
+        let mut prev = (last_delta, norm2(last_delta).sqrt());
+        for (&v, &next) in cell.iter().zip(cell.iter().cycle().skip(1)) {
             let q = next.at(&self.points, &g.d);
             area += cross(p, q);
             let delta = sub(q, p);
             let len = norm2(delta).sqrt();
-            edges[idx] = (delta, len);
             if len < soft {
                 let gap = (soft - len) * inv;
                 energy += 600. * gap * gap;
@@ -241,20 +243,14 @@ impl Fit<'_> {
             }
             energy += 0.15 * norm2(sub(p, v.at(&g.orig, &g.d))) * inv2;
             p = q;
-        }
-        if area <= 1e-6 {
-            valid = false;
-            energy += 100000. + 50000. * (-area * inv2).max(0.)
-        }
-        let mut prev = edges[cell.len() - 1];
-        for &edge in &edges[..cell.len()] {
+
             let (u, lu) = prev;
-            let (w, lw) = edge;
-            prev = edge;
+            let (w, lw) = (delta, len);
+            prev = (w, lw);
             let scale = lu * lw;
             if scale < 1e-12 {
                 valid = false;
-                energy += 50000.;
+                angle_energy += 50000.;
                 continue;
             }
             let inv_l = 1. / scale;
@@ -262,25 +258,29 @@ impl Fit<'_> {
             let dt = dot(u, w) * inv_l;
             if cr < -1e-7 {
                 valid = false;
-                energy += 50000. * (1. - cr)
+                angle_energy += 50000. * (1. - cr)
             } else if cr < 1e-7 {
                 if dt <= 0. {
                     valid = false;
-                    energy += 50000.
+                    angle_energy += 50000.
                 }
-            } else if dt < -SOFT_ANGLE.cos() {
+            } else if dt < neg_cos_soft {
                 let angle = PI - cr.atan2(dt);
                 if angle < SOFT_ANGLE {
                     let gap = SOFT_ANGLE - angle;
-                    energy += 400. * gap * gap;
+                    angle_energy += 400. * gap * gap;
                     if angle < MIN_ANGLE {
                         valid = false;
-                        energy += 8000. + 20000. * (MIN_ANGLE - angle)
+                        angle_energy += 8000. + 20000. * (MIN_ANGLE - angle)
                     }
                 }
             }
         }
-        (energy, valid)
+        if area <= 1e-6 {
+            valid = false;
+            energy += 100000. + 50000. * (-area * inv2).max(0.)
+        }
+        (energy + angle_energy, valid)
     }
 
     fn penalty(&self, id: usize) -> f64 {
@@ -471,6 +471,7 @@ impl Fit<'_> {
             let first = vs[0];
             let last = *vs.last().unwrap();
             let chord = sub(position(last), position(first));
+            let chord_dir = unit(chord);
             let mut sides = [0; 2];
             for &im in &vs[1..vs.len() - 1] {
                 let stem = self.incident[im.id].stem.unwrap();
@@ -483,7 +484,7 @@ impl Fit<'_> {
                 end.x += im.x - stem.x;
                 end.y += im.y - stem.y;
                 let delta = sub(position(end), position(im));
-                sides[usize::from(cross(unit(chord), delta) > 0.)] += 1;
+                sides[usize::from(cross(chord_dir, delta) > 0.)] += 1;
             }
             if vs.len() > MAX_SEGMENTS + 1
                 || sides[0].max(sides[1]) > MAX_SIDE

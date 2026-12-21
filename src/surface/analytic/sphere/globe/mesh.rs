@@ -85,37 +85,93 @@ fn voronoi(
             chart.lift([dx * offset, dy * offset])
         })
         .collect();
+    // Sort sites by z so each cell visits nearby sites first and breaks once
+    // no remaining z-band can intersect the current gnomonic bounding circle.
+    let mut by_z: Vec<usize> = (0..sites.len()).collect();
+    by_z.sort_unstable_by(|&a, &b| sites[a][2].total_cmp(&sites[b][2]));
+    let mut rank = vec![0usize; sites.len()];
+    for (pos, &idx) in by_z.iter().enumerate() {
+        rank[idx] = pos;
+    }
+    let sorted: Vec<Vec3> = by_z.iter().map(|&idx| sites[idx]).collect();
+    let mut poly = Vec::with_capacity(16);
+    let mut scratch = Vec::with_capacity(16);
     sites
         .iter()
-        .map(|&site| {
+        .enumerate()
+        .map(|(i, &site)| {
             let chart = Chart::new(site);
             // Great-circle bisectors become straight half-planes in this chart.
             // Every site participates, including neighbors across any modeling seam.
             let bound = 8.;
-            let mut poly = vec![
+            poly.clear();
+            poly.extend([
                 [-bound, -bound],
                 [bound, -bound],
                 [bound, bound],
                 [-bound, bound],
-            ];
-            let mut scratch = vec![];
-            for &other in &sites {
+            ]);
+            let mut r2 = 2. * bound * bound;
+            let mut c_limit = (1. - r2) / (1. + r2) - 1e-6;
+            let pos = rank[i];
+            let mut left = pos;
+            let mut right = pos + 1;
+            let n = sorted.len();
+            loop {
+                let l_ok = left > 0 && {
+                    let dz = site[2] - sorted[left - 1][2];
+                    1. - 0.5 * dz * dz >= c_limit
+                };
+                let r_ok = right < n && {
+                    let dz = sorted[right][2] - site[2];
+                    1. - 0.5 * dz * dz >= c_limit
+                };
+                let other = match (l_ok, r_ok) {
+                    (true, true) => {
+                        if site[2] - sorted[left - 1][2] <= sorted[right][2] - site[2] {
+                            left -= 1;
+                            sorted[left]
+                        } else {
+                            let o = sorted[right];
+                            right += 1;
+                            o
+                        }
+                    }
+                    (true, false) => {
+                        left -= 1;
+                        sorted[left]
+                    }
+                    (false, true) => {
+                        let o = sorted[right];
+                        right += 1;
+                        o
+                    }
+                    (false, false) => break,
+                };
+                let c = dot3(other, site);
+                if c < c_limit {
+                    continue;
+                }
                 let d = sub3(other, site);
-                clip_in_place(
+                if clip_in_place(
                     &mut poly,
                     &mut scratch,
                     [dot3(d, chart.0.x), dot3(d, chart.0.y)],
                     -dot3(d, site),
-                );
+                ) {
+                    r2 = poly.iter().map(|&p| dot2(p, p)).fold(0., f64::max);
+                    // Add a tiny margin so dot(p, n) <= rhs - 1e-8 for any skipped site.
+                    let r2_pad = r2 + 1e-5;
+                    c_limit = (1. - r2_pad) / (1. + r2_pad) - 1e-6;
+                }
             }
-            poly.into_iter().map(|p| chart.lift(p)).collect()
+            poly.iter().map(|&p| chart.lift(p)).collect()
         })
         .collect()
 }
 
-fn inset_in_chart(poly: &[Vec2], half_web: f64) -> Vec<Vec2> {
+fn inset_in_chart(poly: &[Vec2], half_web: f64, scratch: &mut Vec<Vec2>) -> Vec<Vec2> {
     let mut result = poly.to_vec();
-    let mut scratch = vec![];
     for (a, b) in edges2(poly) {
         let [dx, dy] = sub2(b, a);
         let length = dx.hypot(dy);
@@ -127,7 +183,7 @@ fn inset_in_chart(poly: &[Vec2], half_web: f64) -> Vec<Vec2> {
         let rhs = dot2(a, dir);
         // Scale the local offset to match spherical distance at the edge midpoint.
         let scale = ((1. + dot2(mid, mid)) * (1. + rhs * rhs)).sqrt();
-        clip_in_place(&mut result, &mut scratch, dir, rhs - half_web * scale);
+        clip_in_place(&mut result, scratch, dir, rhs - half_web * scale);
     }
     result
 }
@@ -135,7 +191,8 @@ fn inset_in_chart(poly: &[Vec2], half_web: f64) -> Vec<Vec2> {
 pub(super) fn inset(poly: &[Vec3], half_web: f64) -> Option<Polygon> {
     let chart = Chart::new(normal(poly));
     let points: Vec<_> = poly.iter().map(|&q| chart.project(q)).collect();
-    let mut result = inset_in_chart(&points, half_web);
+    let mut scratch = Vec::with_capacity(points.len() + 4);
+    let mut result = inset_in_chart(&points, half_web, &mut scratch);
     // Drop microscopic edges left when an offset passes through a vertex.
     let min_edge = half_web * 0.06;
     for i in (0..result.len()).rev() {
@@ -180,6 +237,7 @@ fn split(
     let area = poly_area2(&points);
     let swing = (random() - 0.5) * irregularity;
     let offset = (random() - 0.5) * irregularity;
+    let mut scratch = Vec::with_capacity(points.len() + 4);
     for (turn, shift) in [
         (0.9 * swing, 0.28 * offset),
         (-0.6 * swing, -0.18 * offset),
@@ -195,7 +253,6 @@ fn split(
                 (lo.min(v), hi.max(v))
             });
         let rhs = lo + (hi - lo) * (0.5 + shift);
-        let mut scratch = vec![];
         let kids = [1., -1.].map(|sign| {
             let mut child = points.clone();
             clip_in_place(&mut child, &mut scratch, dir.map(|x| x * sign), rhs * sign);
@@ -204,7 +261,7 @@ fn split(
         if kids.iter().all(|kid| {
             poly_area2(kid) > area * 0.22
                 && edges2(kid).all(|(a, b)| len2(sub2(b, a)) > half_web * 0.8)
-                && poly_area2(&inset_in_chart(kid, half_web)) > area * 0.045
+                && poly_area2(&inset_in_chart(kid, half_web, &mut scratch)) > area * 0.045
         }) {
             return Some(kids.map(|kid| kid.into_iter().map(|q| chart.lift(q)).collect()));
         }
@@ -219,23 +276,29 @@ fn split_cells(
     irregularity: f64,
     random: &mut impl FnMut() -> f64,
 ) -> Vec<Polygon> {
-    let mut area: Vec<_> = cells.iter().map(|q| solid_angle(q)).collect();
+    use std::collections::BinaryHeap;
+    // Non-negative solid angles share the exact order of their IEEE-754 bits,
+    // and comparing index second preserves max_by's last-maximum tie-break.
+    let mut heap: BinaryHeap<(u64, usize)> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, q)| (solid_angle(q).max(0.).to_bits(), i))
+        .collect();
     while cells.len() < count {
-        let (index, largest) = area
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap();
-        if *largest == 0. {
+        let Some((bits, index)) = heap.pop() else {
+            break;
+        };
+        if bits == 0 {
             break;
         }
         if let Some([a, b]) = split(&cells[index], web, irregularity, random) {
-            area[index] = solid_angle(&a);
+            let area_a = solid_angle(&a).max(0.).to_bits();
+            let area_b = solid_angle(&b).max(0.).to_bits();
+            let next_idx = cells.len();
             cells[index] = a;
-            area.push(solid_angle(&b));
             cells.push(b);
-        } else {
-            area[index] = 0.;
+            heap.push((area_a, index));
+            heap.push((area_b, next_idx));
         }
     }
     cells

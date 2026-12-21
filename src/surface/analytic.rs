@@ -88,6 +88,7 @@ struct ArcFrame {
     span: f64,
     full: bool,
     convex: bool,
+    mid_on: bool,
 }
 struct Section {
     origin: Vec3,
@@ -116,9 +117,13 @@ impl Section {
             .map(|k| turn(b.x, b.y, k as f64 * TAU / n as f64))
             .collect();
         let mut probes: Vec<_> = dirs.iter().map(|&d| add3(center, scale3(d, r))).collect();
+        if cylinder {
+            probes.push(add3(center, scale3(rad, r)));
+        }
         probes.push(i.face.point);
         let mut hits = ctx.classify(i.body, &probes, Some(&i.face.name))?;
         let convex = outward(&hits.pop().unwrap(), rad);
+        let mid_on = cylinder && hits.pop().unwrap().class == "on";
         let full = hits.iter().filter(|h| h.class == "on").count() >= n - 2
             && height.is_none_or(|h| TAU * r * h > 1e-6 && i.face.area / (TAU * r * h) > 0.85);
         let mut span = TAU;
@@ -167,6 +172,7 @@ impl Section {
             span,
             full,
             convex,
+            mid_on,
         })
     }
 }
@@ -196,6 +202,7 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
         span,
         full,
         convex,
+        mid_on,
     } = Section {
         origin: o,
         axis,
@@ -219,7 +226,15 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
         v_max: hi,
     };
     let surface = |[u, v]: Vec2| add3(add3(o, scale3(axis, v)), scale3(turn(rad, tan, u / r), r));
-    let face_pick_point = pick(ctx, i, surface([0., mid]))?;
+    let face_pick_point = if full {
+        round3(if mid_on {
+            surface([0., mid])
+        } else {
+            i.pick_point
+        })
+    } else {
+        pick(ctx, i, surface([0., mid]))?
+    };
     let raw = rectangular(domain, &spec, p.margin, full);
     let cells = filter_cells_by_classify(
         ctx,
@@ -280,6 +295,7 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
         span,
         full,
         convex,
+        ..
     } = Section {
         origin: apex,
         axis,

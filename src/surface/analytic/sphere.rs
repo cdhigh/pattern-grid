@@ -2,7 +2,12 @@ use super::*;
 
 mod globe;
 
-pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan> {
+pub(in crate::surface) fn sphere(
+    ctx: &mut Context,
+    i: &FaceInput,
+    p: &Params,
+    preview: bool,
+) -> Result<Plan> {
     let sphere = i.face.sphere.unwrap();
     let SphereInfo { center, radius: r } = sphere;
     let boundary = boundary(i);
@@ -41,16 +46,47 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             pole = scale3(pole, -1.)
         }
     }
-    let pole_pt = add3(center, scale3(pole, r));
-    let hits = ctx.classify(i.body, &[pole_pt, i.pick_point], Some(&i.face.name))?;
-    let (pt, hit) = if hits[0].class == "on" {
-        (pole_pt, &hits[0])
-    } else {
-        (i.pick_point, &hits[1])
-    };
-    let convex = outward(hit, norm3(sub3(pt, center)).unwrap_or(pole));
     let procedural = procedural(&p.grid);
     let spherical_cut = procedural && !p.raised;
+    let partial_rings = !full && !p.straight && !procedural;
+    let lat = |k: usize| -FRAC_PI_2 + (k as f64 + 0.5) * PI / 31.;
+    let b_pole = ortho_basis(pole);
+    let ring_dir = |u: f64, v: f64| {
+        add3(
+            add3(
+                scale3(b_pole.x, v.cos() * u.cos()),
+                scale3(b_pole.y, v.cos() * u.sin()),
+            ),
+            scale3(pole, v.sin()),
+        )
+    };
+    let ring_point = |u, v| add3(center, scale3(ring_dir(u, v), r));
+    let ring_ext = partial_rings.then(|| cell_extents(&p.grid, false));
+    let pole_pt = add3(center, scale3(pole, r));
+    let mut initial_probes = Vec::with_capacity(if partial_rings { 136 } else { 2 });
+    initial_probes.push(pole_pt);
+    initial_probes.push(i.pick_point);
+    if let Some(e) = ring_ext {
+        let pad = (PI * 0.45).min((e.outer_radius + p.margin) / r);
+        for k in 0..31 {
+            for j in 0..4 {
+                initial_probes.push(ring_point(j as f64 * FRAC_PI_2, lat(k)));
+            }
+        }
+        for sign in [1., -1.] {
+            initial_probes.push(add3(center, scale3(pole, sign * r)));
+            for j in 0..4 {
+                initial_probes.push(ring_point(j as f64 * FRAC_PI_2, sign * (FRAC_PI_2 - pad)));
+            }
+        }
+    }
+    let initial_hits = ctx.classify(i.body, &initial_probes, Some(&i.face.name))?;
+    let (pt, hit) = if initial_hits[0].class == "on" {
+        (pole_pt, &initial_hits[0])
+    } else {
+        (i.pick_point, &initial_hits[1])
+    };
+    let convex = outward(hit, norm3(sub3(pt, center)).unwrap_or(pole));
     let radius_limit = if spherical_cut && convex {
         if p.depth >= r {
             return Err(invalid(
@@ -169,17 +205,29 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 - ((half * std::f64::consts::SQRT_2 / r).min(0.95))
                     .asin()
                     .cos());
-        for (k, d) in [
-            [0., 0., 1.],
-            [0., 0., -1.],
-            [1., 0., 0.],
-            [-1., 0., 0.],
-            [0., 1., 0.],
-            [0., -1., 0.],
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let mut axes: [(usize, Vec3); 6] = [
+            (0, [0., 0., 1.]),
+            (1, [0., 0., -1.]),
+            (2, [1., 0., 0.]),
+            (3, [-1., 0., 0.]),
+            (4, [0., 1., 0.]),
+            (5, [0., -1., 0.]),
+        ];
+        if preview {
+            // Visit the axis FaceJobs::new would select first (matching max_by's last-tie rule)
+            // so preview stops after the first non-empty patch without classifying the other 5.
+            let pick = sub3(plan.face_pick_point, center);
+            let axis_score = |d: Vec3| {
+                let orig = round3(origin(d, clearance(half)));
+                dot3(pick, norm3(sub3(orig, center)).unwrap_or([0.; 3]))
+            };
+            axes.sort_by(|&(ka, da), &(kb, db)| {
+                axis_score(db)
+                    .total_cmp(&axis_score(da))
+                    .then_with(|| kb.cmp(&ka))
+            });
+        }
+        for (k, d) in axes {
             let b = ortho_basis(oriented(d, convex));
             let s = GridSpec {
                 seed: spec.seed.wrapping_add(k as i32 * 31),
@@ -237,45 +285,26 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 raised_distance: p.depth + sag + 1.8,
                 ..Default::default()
             });
+            if preview {
+                break;
+            }
         }
         return Ok(plan);
     }
-    let e = cell_extents(&spec, false);
+    let e = ring_ext.unwrap_or_else(|| cell_extents(&spec, false));
     let cell_sag = sag(r, e.outer_radius);
     let depth = if convex != p.raised { p.depth } else { 0. };
     let inward = if depth > 0. { depth + cell_sag } else { 0. };
     let h = e.ext_up + e.ext_down;
     let clearance =
         (h + spec.web).max((h + spec.web.min(0.45)) * rings::convergence(r, inward)) / r;
-    let dir = |u: f64, v: f64| {
-        add3(
-            add3(
-                scale3(b.x, v.cos() * u.cos()),
-                scale3(b.y, v.cos() * u.sin()),
-            ),
-            scale3(pole, v.sin()),
-        )
-    };
-    let point = |u, v| add3(center, scale3(dir(u, v), r));
+    let dir = ring_dir;
+    let point = ring_point;
     let mut max = FRAC_PI_2 - clearance * 0.65;
     let mut min = -max;
     let (mut north, mut south) = (full, full);
     if !full {
-        let lat = |k: usize| -FRAC_PI_2 + (k as f64 + 0.5) * PI / 31.;
-        let pad = (PI * 0.45).min((e.outer_radius + margin) / r);
-        let mut probes = Vec::with_capacity(134);
-        for k in 0..31 {
-            for j in 0..4 {
-                probes.push(point(j as f64 * FRAC_PI_2, lat(k)))
-            }
-        }
-        for sign in [1., -1.] {
-            probes.push(add3(center, scale3(pole, sign * r)));
-            for j in 0..4 {
-                probes.push(point(j as f64 * FRAC_PI_2, sign * (FRAC_PI_2 - pad)))
-            }
-        }
-        let hits = ctx.classify(i.body, &probes, Some(&i.face.name))?;
+        let hits = &initial_hits[2..];
         let (lo, hi) = bounds(
             hits[..124]
                 .as_chunks::<4>()

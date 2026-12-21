@@ -40,13 +40,43 @@ pub(in crate::surface) fn torus(ctx: &mut Context, i: &FaceInput, p: &Params) ->
             scale3(axis, r * v.sin()),
         )
     };
-    let mut probes = vec![i.face.point];
+    let is_procedural = procedural(&spec);
+    let strips = if is_procedural {
+        (TAU * r / ((spec.size + spec.web) * 2.5).max(2.))
+            .round()
+            .clamp(4., 8.) as usize
+    } else {
+        0
+    };
+    let angles: Vec<_> = (0..strips)
+        .map(|k| k as f64 * TAU / strips as f64)
+        .collect();
+    let mut probes = Vec::with_capacity(if full {
+        4
+    } else if is_procedural {
+        1 + strips
+    } else {
+        129
+    });
+    probes.push(i.face.point);
     if full {
         probes.extend([point(0., PI), point(0., FRAC_PI_2), point(0., -FRAC_PI_2)])
+    } else if is_procedural {
+        probes.extend(angles.iter().map(|&v| point(0., v)));
+    } else {
+        for k in 0..32 {
+            let v = -PI + (k as f64 + 0.5) * TAU / 32.;
+            for j in 0..4 {
+                probes.push(point(j as f64 * FRAC_PI_2, v));
+            }
+        }
     }
     let hits = ctx.classify(i.body, &probes, Some(&i.face.name))?;
     let convex = outward(&hits[0], radial);
-    full &= hits[1..].iter().all(|h| h.class == "on");
+    let pre_probed_partial = !full;
+    if full {
+        full = hits[1..].iter().all(|h| h.class == "on");
+    }
     let margin = if full { 0. } else { p.margin };
     let ops = plan.ops.insert(vec![]);
     let cap = p.multi_cap();
@@ -66,10 +96,7 @@ pub(in crate::surface) fn torus(ctx: &mut Context, i: &FaceInput, p: &Params) ->
             (r * 0.35).clamp(0.4, 2.)
         }
     };
-    if procedural(&spec) {
-        let strips = (TAU * r / ((spec.size + spec.web) * 2.5).max(2.))
-            .round()
-            .clamp(4., 8.) as usize;
+    if is_procedural {
         let sectors = (TAU * major / ((spec.size + spec.web) * 3.5).max(4.))
             .round()
             .clamp(4., 12.) as usize;
@@ -77,18 +104,20 @@ pub(in crate::surface) fn torus(ctx: &mut Context, i: &FaceInput, p: &Params) ->
         let half_u = (PI / sectors as f64 * 0.9).min(35_f64.to_radians());
         let h = r * half_v.sin();
         let sag = r * (1. - half_v.cos());
-        let angles: Vec<_> = (0..strips)
-            .map(|k| k as f64 * TAU / strips as f64)
-            .collect();
-        let hits = if full {
-            vec![]
+        let strip_hits_owned;
+        let strip_hits: &[ClassifyItem] = if full {
+            &[]
+        } else if pre_probed_partial {
+            &hits[1..]
         } else {
             let pts: Vec<_> = angles.iter().map(|&v| point(0., v)).collect();
-            ctx.classify(i.body, &pts, Some(&i.face.name))?
+            strip_hits_owned = ctx.classify(i.body, &pts, Some(&i.face.name))?;
+            &strip_hits_owned
         };
         for (k, v) in angles.into_iter().enumerate() {
             let w = radius(v).max(0.5) * half_u.sin();
-            if w < spec.size * 0.7 || h < spec.size * 0.7 || (!full && hits[k].class != "on") {
+            if w < spec.size * 0.7 || h < spec.size * 0.7 || (!full && strip_hits[k].class != "on")
+            {
                 continue;
             }
             let off = offset(v, true);
@@ -130,15 +159,21 @@ pub(in crate::surface) fn torus(ctx: &mut Context, i: &FaceInput, p: &Params) ->
     };
     let mut start = 0.;
     if !full {
-        let mut probes = Vec::with_capacity(128);
-        for k in 0..32 {
-            let v = -PI + (k as f64 + 0.5) * TAU / 32.;
-            for j in 0..4 {
-                probes.push(point(j as f64 * FRAC_PI_2, v))
+        let lat_hits_owned;
+        let lat_hits: &[ClassifyItem] = if pre_probed_partial {
+            &hits[1..]
+        } else {
+            let mut probes = Vec::with_capacity(128);
+            for k in 0..32 {
+                let v = -PI + (k as f64 + 0.5) * TAU / 32.;
+                for j in 0..4 {
+                    probes.push(point(j as f64 * FRAC_PI_2, v))
+                }
             }
-        }
-        let hits = ctx.classify(i.body, &probes, Some(&i.face.name))?;
-        let mask: Vec<_> = hits
+            lat_hits_owned = ctx.classify(i.body, &probes, Some(&i.face.name))?;
+            &lat_hits_owned
+        };
+        let mask: Vec<_> = lat_hits
             .as_chunks::<4>()
             .0
             .iter()
