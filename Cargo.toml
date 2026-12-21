@@ -1,0 +1,23 @@
+[package]
+name = "pattern-grid"
+version = "0.1.4"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+wit-bindgen = "0.63"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[workspace]
+members = ["xtask"]
+default-members = ["."]

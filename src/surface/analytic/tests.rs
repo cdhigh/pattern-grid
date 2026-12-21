@@ -1,0 +1,386 @@
+//! Reference plans from ts_src/src/surface.ts under the same classification
+//! oracle. Check both standalone sketches and the multiplicity of each ring.
+use super::*;
+
+struct Classifier;
+impl Runtime for Classifier {
+    fn run(&mut self, command: &str, args: &str) -> Result<String> {
+        assert_eq!(command, "inspect.classify_points");
+        let args: serde_json::Value = serde_json::from_str(args).unwrap();
+        let body = args["body"].as_str().unwrap();
+        let points = args["points"].as_array().unwrap();
+        assert!(!points.is_empty() && points.len() <= 256);
+        let results: Vec<_> = points
+            .iter()
+            .map(|pt| {
+                let [x, y, z] = [0, 1, 2].map(|k| pt[k].as_f64().unwrap());
+                let outside = match body {
+                    "cap" => z < 3. - 1e-6,
+                    "upper" => z < -1e-6,
+                    "partial" => x < -1e-6,
+                    "wedge" => x < y.abs() - 1e-6,
+                    _ => false,
+                };
+                if body == "bore" {
+                    json!({"class":"on","normal":[-1,0,0]})
+                } else {
+                    json!({"class":if outside{"outside"}else{"on"}})
+                }
+            })
+            .collect();
+        Ok(json!({"results":results}).to_string())
+    }
+}
+
+fn fixture(kind: Kind, body: &str) -> (ModelFace, Vec<ModelEdge>) {
+    let axis = [0., 0., 1.];
+    let origin = [0.; 3];
+    let rim = |r: f64, z: f64| {
+        let q = r / 2_f64.sqrt();
+        let (start, mid, end) = match body {
+            "partial" => ([0., -r, z], [r, 0., z], [0., r, z]),
+            "wedge" => ([q, -q, z], [r, 0., z], [q, q, z]),
+            _ => ([r, 0., z], [-r, 0., z], [r, 0., z]),
+        };
+        ModelEdge {
+            name: "wall|cap".into(),
+            start,
+            mid,
+            end,
+            length: TAU * r,
+        }
+    };
+    let mut face = ModelFace {
+        name: "wall".into(),
+        ..Default::default()
+    };
+    let edges = match kind {
+        Kind::Cylinder => {
+            face.surface_type = "cylinder".into();
+            face.point = [20., 0., 20.];
+            face.area = PI * 1600.;
+            face.cylinder = Some(CylinderInfo {
+                origin,
+                axis,
+                radius: 20.,
+            });
+            if body == "bore" {
+                vec![]
+            } else {
+                vec![rim(20., 0.), rim(20., 40.)]
+            }
+        }
+        Kind::Cone => {
+            face.surface_type = "cone".into();
+            face.point = [33. / 3_f64.sqrt(), 0., 33.];
+            face.cone = Some(ConeInfo {
+                apex: origin,
+                axis,
+                half_angle_deg: 30.,
+            });
+            vec![rim(12. / 3_f64.sqrt(), 12.), rim(54. / 3_f64.sqrt(), 54.)]
+        }
+        Kind::Sphere => {
+            face.surface_type = "sphere".into();
+            face.point = [0., 0., 24.];
+            face.sphere = Some(SphereInfo {
+                center: origin,
+                radius: 24.,
+            });
+            if body == "cap" {
+                vec![rim(567_f64.sqrt(), 3.)]
+            } else {
+                vec![]
+            }
+        }
+        Kind::Torus => {
+            face.surface_type = "torus".into();
+            face.point = [48., 0., 0.];
+            face.torus = Some(TorusInfo {
+                center: origin,
+                axis,
+                major: 36.,
+                minor: 12.,
+            });
+            if body == "upper" {
+                vec![rim(24., 0.), rim(48., 0.)]
+            } else {
+                vec![]
+            }
+        }
+        _ => unreachable!(),
+    };
+    (face, edges)
+}
+
+fn check(
+    kind: Kind,
+    body: &str,
+    mut options: serde_json::Value,
+    counts: &[usize],
+    sweep: f64,
+    sum_r: f64,
+    first: &[f64],
+) {
+    let (face, edges) = fixture(kind, body);
+    let input = FaceInput {
+        body,
+        face: &face,
+        pick_point: face.point,
+        edges: &edges,
+        all_faces: &[],
+        all_edges: &edges,
+    };
+    options["faces"] = json!([{"body":body,"name":"wall"}]);
+    let p = Params::parse(&options.to_string()).unwrap();
+    let mut runtime = Classifier;
+    let mut host = Host::new(&mut runtime);
+    let mut ctx = Context {
+        host: &mut host,
+        slices: vec![],
+    };
+    let plan = match kind {
+        Kind::Cylinder => cylinder(&mut ctx, &input, &p),
+        Kind::Cone => cone(&mut ctx, &input, &p),
+        Kind::Sphere => sphere(&mut ctx, &input, &p),
+        Kind::Torus => torus(&mut ctx, &input, &p),
+        _ => unreachable!(),
+    }
+    .unwrap();
+    assert_eq!(plan.kind, kind);
+    assert_eq!(
+        plan.wrap_width.is_some(),
+        kind == Kind::Cylinder && body != "partial"
+    );
+    let label = format!("{kind:?} {options}");
+    let actual_first: &[f64] = if let Some(ops) = &plan.ops {
+        &ops[0].plane.origin
+    } else {
+        &plan.cells[0].center
+    };
+    assert!(
+        actual_first.len() == first.len()
+            && actual_first
+                .iter()
+                .zip(first)
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+        "{label} first {actual_first:?}, expected {first:?}"
+    );
+    let radius: f64 = if let Some(ops) = plan.ops {
+        let actual: Vec<_> = ops
+            .iter()
+            .map(|op| op.cells.len() * op.circular_pattern.map_or(1, |pattern| pattern.count))
+            .collect();
+        assert_eq!(actual, counts, "{label}");
+        let distance: f64 = ops
+            .iter()
+            .map(|op| {
+                if p.raised {
+                    op.raised_distance
+                } else {
+                    op.cut_distance
+                }
+            })
+            .sum();
+        assert!(
+            (distance - sweep).abs() < 1e-6,
+            "{label} distance {distance}, expected {sweep}"
+        );
+        ops.iter()
+            .flat_map(|op| &op.cells)
+            .map(|c| c.outer_radius)
+            .sum()
+    } else {
+        assert_eq!(counts, [plan.cells.len()], "{label}");
+        assert_eq!(sweep, 0.);
+        plan.cells.iter().map(|c| c.outer_radius).sum()
+    };
+    assert!(
+        (radius - sum_r).abs() < 1e-6,
+        "{label} radius {radius}, expected {sum_r}"
+    );
+}
+
+#[test]
+fn cylinder_reference_plans() {
+    check(
+        Kind::Cylinder,
+        "full",
+        json!({}),
+        &[119],
+        0.,
+        395.724930745,
+        &[-55.439870357, 2.442723560],
+    );
+    check(
+        Kind::Cylinder,
+        "bore",
+        json!({"shape":"circle","mode":"raised"}),
+        &[119],
+        0.,
+        354.176662079,
+        &[-55.439870357, 2.603362393],
+    );
+    check(
+        Kind::Cylinder,
+        "partial",
+        json!({"shape":"slot","angle":15}),
+        &[25],
+        0.,
+        178.370125671,
+        &[16.290293413, 3.010528051],
+    );
+}
+#[test]
+fn cone_reference_plans() {
+    check(
+        Kind::Cone,
+        "full",
+        json!({}),
+        &[16, 16, 12, 16, 8],
+        22.186855401,
+        17.233599307,
+        &[20.784610000, 0., 32.],
+    );
+    check(
+        Kind::Cone,
+        "full",
+        json!({"shape":"circle","mode":"raised","depth":3}),
+        &[24, 24, 18, 15, 12, 9],
+        28.483395821,
+        17.589200696,
+        &[31.958003000, 0., 48.352886000],
+    );
+    check(
+        Kind::Cone,
+        "partial",
+        json!({"shape":"triangle"}),
+        &[6, 5, 4, 2],
+        20.569903359,
+        24.,
+        &[7.048511000, -28.294235000, 46.504809000],
+    );
+    check(
+        Kind::Cone,
+        "wedge",
+        json!({"shape":"square"}),
+        &[14],
+        0.,
+        59.396969620,
+        &[0., -18.750000000],
+    );
+    check(
+        Kind::Cone,
+        "full",
+        json!({"projection":"straight"}),
+        &[25],
+        0.,
+        85.964303231,
+        &[0., -16.237976321],
+    );
+    check(
+        Kind::Cone,
+        "full",
+        json!({"shape":"kumiko"}),
+        &[192],
+        5.470444023,
+        80.292292305,
+        &[20.784610000, 0., 32.],
+    );
+}
+#[test]
+fn sphere_reference_plans() {
+    check(
+        Kind::Sphere,
+        "full",
+        json!({}),
+        &[20, 20, 20, 16, 16, 10, 10, 1, 1],
+        38.933573549,
+        30.837518491,
+        &[26., 0., 0.],
+    );
+    check(
+        Kind::Sphere,
+        "full",
+        json!({"shape":"square","angle":20,"mode":"raised","depth":4}),
+        &[16, 15, 15, 12, 12, 7, 7, 1, 1],
+        52.804882216,
+        37.632982601,
+        &[28.500000000, 0., 0.],
+    );
+    check(
+        Kind::Sphere,
+        "cap",
+        json!({"shape":"circle"}),
+        &[13, 7, 13, 1],
+        17.072952802,
+        12.,
+        &[17.349201000, 0., 19.365052000],
+    );
+    check(
+        Kind::Sphere,
+        "full",
+        json!({"projection":"straight"}),
+        &[14],
+        0.,
+        48.497422612,
+        &[-3.750000000, -12.990381057],
+    );
+    check(
+        Kind::Sphere,
+        "full",
+        json!({"shape":"kumiko"}),
+        &[22, 22, 22, 22, 22, 22],
+        101.760103986,
+        496.845015543,
+        &[0., 0., 26.],
+    );
+}
+#[test]
+fn torus_reference_plans() {
+    check(
+        Kind::Torus,
+        "full",
+        json!({}),
+        &[40, 40, 40, 31, 31, 24, 24, 20],
+        36.589670853,
+        27.241842419,
+        &[50., 0., 0.],
+    );
+    check(
+        Kind::Torus,
+        "full",
+        json!({"shape":"circle","mode":"raised","depth":4}),
+        &[40, 40, 40, 34, 34, 28, 28, 23, 23, 20],
+        58.719446941,
+        29.641424217,
+        &[52.500000000, 0., 0.],
+    );
+    check(
+        Kind::Torus,
+        "upper",
+        json!({}),
+        &[30, 23, 30],
+        13.772624121,
+        10.392304845,
+        &[36., 0., 14.],
+    );
+    check(
+        Kind::Torus,
+        "full",
+        json!({"projection":"straight"}),
+        &[69],
+        0.,
+        239.023011445,
+        &[-7.500000000, -42.218738434],
+    );
+    check(
+        Kind::Torus,
+        "full",
+        json!({"shape":"kumiko"}),
+        &[90, 45, 27, 45],
+        27.375483827,
+        86.571479981,
+        &[50., 0., 0.],
+    );
+}

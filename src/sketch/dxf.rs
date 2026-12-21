@@ -1,0 +1,259 @@
+//! Inline DXF for committed sketches. Keep arcs exact using LWPOLYLINE bulges.
+use crate::{
+    cells::{CellCandidate, CellKind, regular_poly_vertices},
+    host::{Host, Result},
+    math::{add2, js_round},
+};
+use serde::Serialize;
+use std::{f64::consts::PI, fmt::Write};
+
+const HEADER: &str =
+    "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
+const FOOTER: &str = "0\nENDSEC\n0\nEOF\n";
+// One MiB of command JSON. DXF consists only of ASCII, with newlines
+// expanding to two bytes after JSON escaping.
+const MAX_BYTES: usize = 500_000;
+
+pub(super) struct Chunk {
+    text: String,
+    cells: usize,
+}
+impl Chunk {
+    fn new(capacity: usize) -> Self {
+        let mut text = String::with_capacity(capacity.min(MAX_BYTES));
+        text.push_str(HEADER);
+        Self { text, cells: 0 }
+    }
+    pub(super) fn emit(self, host: &mut Host) -> Result<usize> {
+        #[derive(Serialize)]
+        struct Insert<'a> {
+            text: &'a str,
+            align: &'a str,
+            at: [u8; 2],
+            scale: u8,
+            tolerance: f64,
+            group: bool,
+            fixed: bool,
+        }
+        host.send(
+            "sketch.insert_dxf",
+            &Insert {
+                text: &self.text,
+                align: "origin",
+                at: [0, 0],
+                scale: 1,
+                tolerance: 1e-4,
+                group: false,
+                fixed: false,
+            },
+        )?;
+        Ok(self.cells)
+    }
+}
+
+pub(super) fn plan(cells: Vec<CellCandidate>) -> Vec<Chunk> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut current = Chunk::new(128 + cells.len() * 160);
+    let mut vertices = Vec::new();
+    let mut entity = String::new();
+    let mut remaining = cells.into_iter();
+    while let Some(cell) = remaining.next() {
+        entity.clear();
+        append(&mut entity, &mut vertices, cell);
+        if entity.is_empty() {
+            continue;
+        }
+        if current.cells > 0 && current.text.len() + entity.len() + FOOTER.len() > MAX_BYTES {
+            current.text.push_str(FOOTER);
+            chunks.push(current);
+            current = Chunk::new(128 + (remaining.len() + 1) * entity.len());
+        }
+        current.text.push_str(&entity);
+        current.cells += 1;
+    }
+    if current.cells > 0 {
+        current.text.push_str(FOOTER);
+        chunks.push(current)
+    }
+    chunks
+}
+
+// Store rounded coordinates as millionths of a millimetre. Consecutive
+// duplicates must be removed after rounding, exactly as they appear in DXF.
+fn quantize(x: f64) -> i64 {
+    if x.is_finite() && x.abs() >= 1e-6 {
+        js_round(x * 1e6) as i64
+    } else {
+        0
+    }
+}
+
+fn number(out: &mut String, n: i64) {
+    if n < 0 {
+        out.push('-')
+    }
+    let units = n.unsigned_abs();
+    write!(out, "{}", units / 1_000_000).unwrap();
+    let mut frac = units % 1_000_000;
+    if frac != 0 {
+        out.push('.');
+        let mut place = 100_000;
+        while frac != 0 {
+            out.push((b'0' + (frac / place) as u8) as char);
+            frac %= place;
+            place /= 10;
+        }
+    }
+    out.push('\n');
+}
+
+fn vertex(out: &mut String, [x, y]: [i64; 2]) {
+    out.push_str("10\n");
+    number(out, x);
+    out.push_str("20\n");
+    number(out, y);
+}
+
+fn append(out: &mut String, buf: &mut Vec<[i64; 2]>, cell: CellCandidate) {
+    let r = cell.diameter
+        * if cell.kind == CellKind::Quatrefoil {
+            0.25
+        } else {
+            0.5
+        };
+    match cell.kind {
+        CellKind::Circle | CellKind::Slot | CellKind::Quatrefoil => {
+            if !r.is_finite() || r <= 1e-4 {
+                return;
+            }
+            let half = cell.slot_half_len;
+            if cell.kind == CellKind::Circle || (cell.kind == CellKind::Slot && half <= 1e-4) {
+                out.push_str("0\nCIRCLE\n");
+                vertex(out, cell.center.map(quantize));
+                out.push_str("40\n");
+                number(out, quantize(r));
+                return;
+            }
+            let slot = cell.kind == CellKind::Slot;
+            let corners = if slot {
+                [[-half, -r], [half, -r], [half, r], [-half, r]]
+            } else {
+                [[r, -r], [r, r], [-r, r], [-r, -r]]
+            };
+            let (sin, cos) = (cell.angle_deg * PI / 180.).sin_cos();
+            out.push_str("0\nLWPOLYLINE\n70\n1\n90\n4\n");
+            for (i, [x, y]) in corners.into_iter().enumerate() {
+                vertex(
+                    out,
+                    add2(cell.center, [x * cos - y * sin, x * sin + y * cos]).map(quantize),
+                );
+                if !slot || i % 2 == 1 {
+                    out.push_str("42\n1\n")
+                }
+            }
+        }
+        CellKind::FreePoly => {
+            let points = if cell.vertices.len() >= 3 {
+                cell.vertices
+            } else {
+                regular_poly_vertices(
+                    cell.center,
+                    cell.diameter,
+                    if cell.sides >= 3 { cell.sides } else { 6 },
+                    cell.angle_deg,
+                )
+            };
+            buf.clear();
+            for point in points {
+                let p = point.map(quantize);
+                if buf.last() != Some(&p) {
+                    buf.push(p)
+                }
+            }
+            if buf.len() >= 2 && buf.first() == buf.last() {
+                buf.pop();
+            }
+            if buf.len() < 3 {
+                return;
+            }
+            writeln!(out, "0\nLWPOLYLINE\n70\n1\n90\n{}", buf.len()).unwrap();
+            for &p in buf.iter() {
+                vertex(out, p)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cells::{CellShape, GridSpec, build_single_cell};
+
+    #[test]
+    fn precision_and_closed_polyline() {
+        let mut s = String::new();
+        for x in [
+            0.,
+            -0.0000009,
+            0.000001,
+            -0.0000015,
+            1.2300001,
+            1000.,
+            f64::INFINITY,
+        ] {
+            number(&mut s, quantize(x))
+        }
+        assert_eq!(s, "0\n0\n0.000001\n-0.000001\n1.23\n1000\n0\n");
+        let poly = CellCandidate {
+            vertices: vec![[1., 0.], [1.0000001, 0.], [0., 1.], [0., 0.], [1., 0.]],
+            ..Default::default()
+        };
+        let dxf = &plan(vec![poly])[0].text;
+        assert_eq!(
+            dxf,
+            &format!(
+                "{HEADER}0\nLWPOLYLINE\n70\n1\n90\n3\n10\n1\n20\n0\n10\n0\n20\n1\n10\n0\n20\n0\n{FOOTER}"
+            )
+        );
+    }
+
+    #[test]
+    fn slots_and_quatrefoils_have_exact_arcs() {
+        for (shape, arcs) in [(CellShape::Slot, 2), (CellShape::Quatrefoil, 4)] {
+            let c = build_single_cell(
+                [0.; 2],
+                &GridSpec {
+                    shape,
+                    ..Default::default()
+                },
+                false,
+            );
+            let chunks = plan(vec![c]);
+            assert_eq!(chunks[0].text.matches("42\n1\n").count(), arcs)
+        }
+    }
+
+    #[test]
+    fn splits_large_imports_between_entities() {
+        let c = build_single_cell(
+            [1.13, -0.345],
+            &GridSpec {
+                shape: CellShape::Polygon,
+                sides: 16,
+                ..Default::default()
+            },
+            false,
+        );
+        let chunks = plan(vec![c; 2000]);
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.iter().map(|chunk| chunk.cells).sum::<usize>(), 2000);
+        for chunk in chunks {
+            assert!(chunk.text.len() <= MAX_BYTES);
+            assert!(chunk.text.starts_with(HEADER) && chunk.text.ends_with(FOOTER));
+            assert_eq!(chunk.text.matches("LWPOLYLINE").count(), chunk.cells);
+        }
+    }
+}

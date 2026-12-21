@@ -1,0 +1,370 @@
+//! Trim cells against a face outline and its interior holes.
+use super::*;
+use std::borrow::Cow;
+use std::fmt::Write;
+
+fn convex_polygon(cell: &mut CellCandidate) -> Vec<Vec2> {
+    if cell.vertices.len() >= 3 {
+        return std::mem::take(&mut cell.vertices);
+    }
+    let r = cell.diameter * 0.5;
+    match cell.kind {
+        CellKind::Circle => circle_check_points(cell.center, r, 16),
+        CellKind::Slot => {
+            let half = if cell.slot_half_len > 0. {
+                cell.slot_half_len
+            } else {
+                r
+            };
+            let mut pts = Vec::with_capacity(16);
+            let rad = radians(cell.angle_deg);
+            for (x, a) in [(half, -PI / 2.), (-half, PI / 2.)] {
+                for i in 0..=7 {
+                    let (s, c) = (a + i as f64 * PI / 7.).sin_cos();
+                    pts.push(add2(cell.center, rot2([x + r * c, r * s], rad)));
+                }
+            }
+            pts
+        }
+        _ => regular_poly_vertices(
+            cell.center,
+            cell.diameter,
+            if cell.sides >= 3 { cell.sides } else { 6 },
+            cell.angle_deg,
+        ),
+    }
+}
+
+/// Collapse adjacent sliver edges, then check minimum area and the
+/// area/perimeter ratio to reject narrow fragments before sketch export.
+pub(super) fn clean_polygon(
+    poly: &mut Vec<Vec2>,
+    area_min: f64,
+    edge_min: f64,
+    r_min: f64,
+) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let edge_sq = edge_min * edge_min;
+    poly.dedup_by(|a, b| dist_sq2(*a, *b) < edge_sq);
+    if poly.len() > 1 && dist_sq2(poly[0], poly[poly.len() - 1]) < edge_sq {
+        poly.pop();
+    }
+    if poly.len() < 3 {
+        return false;
+    }
+    if area_min == 0. && r_min == 0. {
+        return true;
+    }
+    let area = poly_area2(poly).abs();
+    if area < area_min {
+        return false;
+    }
+    if r_min > 0. {
+        let perimeter: f64 = edges2(poly).map(|(a, b)| len2(sub2(a, b))).sum();
+        if perimeter <= 1e-6 || 2. * area / perimeter < r_min {
+            return false;
+        }
+    }
+    true
+}
+
+fn ccw(poly: &[Vec2]) -> Cow<'_, [Vec2]> {
+    if poly_area2(poly) >= 0. {
+        Cow::Borrowed(poly)
+    } else {
+        Cow::Owned(poly.iter().rev().copied().collect())
+    }
+}
+
+struct HalfPlane {
+    a: Vec2,
+    b: Vec2,
+    normal: Vec2,
+    rhs: f64,
+}
+
+/// Snap long straight edges to lattice lines. Short segments on a curved outline
+/// retain their original inset so circles are not dented by the snapping.
+fn half_planes(
+    poly: &[Vec2],
+    cells: &[CellCandidate],
+    spec: &GridSpec,
+    margin: f64,
+    skip_x: bool,
+) -> Vec<HalfPlane> {
+    let nominal = lattice_pitch(spec);
+    let (mut px, mut py) = (nominal.pitch_x, nominal.pitch_y);
+    let mut reference = cells[0].center;
+    if let Some((origin, lattice)) = cells
+        .iter()
+        .find_map(|c| Some((c.center, c.lattice.as_ref()?)))
+    {
+        reference = origin;
+        let x = len2(lattice.step_col);
+        let y = len2(lattice.step_row) * if nominal.stagger > 0. { 0.5 } else { 1. };
+        if x > 1e-3 {
+            px = x;
+        }
+        if y > 1e-3 {
+            py = y;
+        }
+    }
+    let snap = spec.clip == CellClip::Snap
+        && !matches!(spec.shape, CellShape::Voronoi | CellShape::IceRay);
+    let mut planes = Vec::with_capacity(poly.len());
+    for (a, b) in edges2(poly) {
+        let [dx, dy] = sub2(b, a);
+        let len = dx.hypot(dy);
+        if len < 1e-8 {
+            continue;
+        }
+        let normal = [dy / len, -dx / len];
+        if skip_x && normal[0].abs() > 0.9 {
+            continue;
+        }
+        let mut rhs = dot2(a, normal) - margin;
+        if snap && len >= px.min(py) * 0.55 {
+            let [x, y] = rot2(normal, -radians(spec.angle_deg));
+            let origin = dot2(reference, normal);
+            let snap_line = |step: f64, pitch: f64| {
+                let k = ((rhs - origin + 1e-6) / step).floor();
+                let line = origin + k * step;
+                if rhs - line <= pitch * 0.24 {
+                    line
+                } else {
+                    rhs
+                }
+            };
+            if y.abs() > 0.985 && py > 1e-3 {
+                // Interlocking hexagon tips extend beyond row midlines.
+                let interlock =
+                    spec.shape == CellShape::Hexagon && py * 0.5 < nominal.outer_radius - 1e-4;
+                rhs = snap_line(if interlock { py } else { py * 0.5 }, py);
+            } else if x.abs() > 0.985 && px > 1e-3 {
+                rhs = snap_line(px * 0.5, px);
+            }
+        }
+        planes.push(HalfPlane { a, b, normal, rhs });
+    }
+    planes
+}
+
+struct Hole<'a> {
+    poly: Cow<'a, [Vec2]>,
+    bbox: Domain2D,
+}
+
+impl<'a> Hole<'a> {
+    fn new(points: &'a [Vec2], pad: f64) -> Self {
+        let mut bbox = bounds(points);
+        bbox.u_min -= pad;
+        bbox.u_max += pad;
+        bbox.v_min -= pad;
+        bbox.v_max += pad;
+        Self {
+            poly: ccw(points),
+            bbox,
+        }
+    }
+    fn covers(&self, [x, y]: Vec2) -> bool {
+        let b = self.bbox;
+        x >= b.u_min && x <= b.u_max && y >= b.v_min && y <= b.v_max
+    }
+    fn overlaps(&self, b: Domain2D) -> bool {
+        let h = self.bbox;
+        b.u_max >= h.u_min && b.u_min <= h.u_max && b.v_max >= h.v_min && b.v_min <= h.v_max
+    }
+    fn closest_edge(&self, p: Vec2) -> (Vec2, Vec2, f64) {
+        let mut best = f64::INFINITY;
+        let mut nearest = self.poly[0];
+        let mut normal = [1., 0.];
+        for (a, b) in edges2(&self.poly) {
+            let q = closest_on_segment2(a, b, p);
+            let d = dist_sq2(q, p);
+            if d < best {
+                best = d;
+                nearest = q;
+                let [x, y] = sub2(b, a);
+                let len = len2([x, y]);
+                if len > 1e-9 {
+                    normal = [y / len, -x / len];
+                }
+            }
+        }
+        (nearest, normal, best)
+    }
+}
+
+/// Cut against only the relevant supporting planes. On concave boundaries
+/// the final containment test also covers points near re-entrant corners.
+pub fn clip_cells_to_boundary(
+    candidates: Vec<CellCandidate>,
+    outer: &[Vec2],
+    holes: &[Vec<Vec2>],
+    spec: &GridSpec,
+    margin: f64,
+    skip_x: bool,
+) -> Vec<CellCandidate> {
+    if candidates.is_empty() || outer.len() < 3 {
+        return candidates;
+    }
+    let poly = ccw(outer);
+    let convex = is_convex_ccw2(&poly);
+    let planes = half_planes(&poly, &candidates, spec, margin, skip_x);
+    let holes: Vec<_> = holes
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| Hole::new(p, margin.max(0.) + 1e-3))
+        .collect();
+    let hole_margin = margin - 1e-3;
+    let clear = |center: Vec2, vertices: &[Vec2]| {
+        holes.iter().all(|h| {
+            let test = |p| {
+                !h.covers(p)
+                    || (!point_in_poly2(&h.poly, p)
+                        && !poly_edge_within_dist2(&h.poly, p, hole_margin))
+            };
+            test(center) && vertices.iter().copied().all(test)
+        })
+    };
+
+    let area_min = (PI * (spec.size * 0.5) * (spec.size * 0.5) * 0.05).max(0.1);
+    let edge_min = (spec.size * 0.08).clamp(0.05, 0.22);
+    let r_min = (spec.size * 0.06).clamp(0.12, 0.45);
+    let mut crossing = Vec::new();
+    let mut scratch = Vec::new();
+    let mut out = Vec::with_capacity(candidates.len());
+    'cell: for mut cell in candidates {
+        let r = cell.outer_radius;
+        let mut inside = true;
+        crossing.clear();
+        if convex {
+            for hp in &planes {
+                let dc = dot2(cell.center, hp.normal) - hp.rhs;
+                if dc <= -r - 1e-4 {
+                    continue;
+                }
+                if dc > r + 1e-4 {
+                    continue 'cell;
+                }
+                crossing.push(hp);
+                if inside
+                    && cell
+                        .check_points
+                        .iter()
+                        .any(|&p| dot2(p, hp.normal) > hp.rhs + 1e-4)
+                {
+                    inside = false;
+                }
+            }
+        } else {
+            inside = cell.check_points.iter().all(|&p| {
+                point_in_poly2(&poly, p) && !poly_edge_within_dist2(&poly, p, hole_margin)
+            });
+        }
+        let holes_clear = clear(cell.center, &cell.check_points);
+        if inside && holes_clear {
+            out.push(cell);
+            continue;
+        }
+        if spec.clip == CellClip::Whole || cell.kind == CellKind::Quatrefoil {
+            continue;
+        }
+        if !holes_clear {
+            let reach = r - margin;
+            for h in &holes {
+                if h.covers(cell.center)
+                    && point_in_poly2(&h.poly, cell.center)
+                    && (reach <= 0. || h.closest_edge(cell.center).2 >= reach * reach)
+                {
+                    continue 'cell;
+                }
+            }
+        }
+
+        if !inside && !convex {
+            if !point_in_poly2(&poly, cell.center) && !poly_edge_within_dist2(&poly, cell.center, r)
+            {
+                continue;
+            }
+            let near = r + margin + 0.5;
+            for hp in &planes {
+                if dist_sq2(cell.center, closest_on_segment2(hp.a, hp.b, cell.center))
+                    <= near * near
+                {
+                    crossing.push(hp);
+                }
+            }
+        }
+        let mut clipped = convex_polygon(&mut cell);
+        if !inside {
+            for hp in &crossing {
+                clip_in_place(&mut clipped, &mut scratch, hp.normal, hp.rhs);
+                if clipped.is_empty() {
+                    continue 'cell;
+                }
+            }
+        }
+        if !holes_clear {
+            for h in &holes {
+                if !h.overlaps(bounds(&clipped)) {
+                    continue;
+                }
+                let p = centroid(&clipped);
+                let (q, mut normal, d2) = h.closest_edge(p);
+                if !point_in_poly2(&h.poly, p) && d2 > 1e-12 {
+                    let d = d2.sqrt();
+                    normal = sub2(p, q).map(|v| v / d);
+                }
+                clip_in_place(
+                    &mut clipped,
+                    &mut scratch,
+                    normal.map(|x| -x),
+                    -(dot2(q, normal) + margin),
+                );
+                if clipped.is_empty() {
+                    continue 'cell;
+                }
+            }
+        }
+        if !clean_polygon(&mut clipped, area_min, edge_min, r_min) {
+            continue;
+        }
+        let center = centroid(&clipped);
+        if !convex {
+            let tol = (margin - 0.15).max(0.);
+            let valid = |p| point_in_poly2(&poly, p) && !poly_edge_within_dist2(&poly, p, tol);
+            if !valid(center) || !clipped.iter().copied().all(valid) {
+                continue;
+            }
+        }
+        if !clear(center, &clipped) {
+            continue;
+        }
+
+        // Only group clipped cells with the same relative outline to 0.01 mm.
+        if let Some(lat) = &mut cell.lattice {
+            let mut key = format!("clip_{}_", lat.group_key);
+            for (i, &p) in clipped.iter().enumerate() {
+                if i > 0 {
+                    key.push(';');
+                }
+                let [x, y] = sub2(p, center).map(|v| js_round(v * 100.) as i64);
+                write!(key, "{x},{y}").unwrap();
+            }
+            lat.group_key = key;
+        }
+        cell.kind = CellKind::FreePoly;
+        cell.center = center;
+        cell.sides = 0;
+        cell.angle_deg = 0.;
+        cell.slot_half_len = 0.;
+        cell.outer_radius = radius_sq(&clipped, center).sqrt();
+        cell.check_points.clone_from(&clipped);
+        cell.vertices = clipped;
+        out.push(cell);
+    }
+    out
+}

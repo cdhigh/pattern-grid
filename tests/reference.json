@@ -1,0 +1,74 @@
+{
+  "hexagon": {
+    "volume": 3566.491130000001,
+    "faces": 152,
+    "edges": 384,
+    "cells": 22
+  },
+  "multi": {
+    "volume": 7319.999999999998,
+    "faces": 256,
+    "edges": 612,
+    "cells": 50
+  },
+  "voronoi": {
+    "volume": 3602.570151505884,
+    "faces": 158,
+    "edges": 399,
+    "cells": 23
+  },
+  "square": {
+    "volume": 3539.9999999999986,
+    "faces": 131,
+    "edges": 312,
+    "cells": 25
+  },
+  "polygon": {
+    "volume": 3619.0649226848404,
+    "faces": 196,
+    "edges": 516,
+    "cells": 22
+  },
+  "triangle": {
+    "volume": 3742.1873001074387,
+    "faces": 79,
+    "edges": 180,
+    "cells": 17
+  },
+  "kumiko": {
+    "volume": 4199.40480726896,
+    "faces": 186,
+    "edges": 417,
+    "cells": 45
+  },
+  "quatrefoil": {
+    "volume": 3967.0619901184546,
+    "faces": 96,
+    "edges": 228,
+    "cells": 18
+  },
+  "circle": {
+    "volume": 3683.8116924766314,
+    "faces": 82,
+    "edges": 174,
+    "cells": 22
+  },
+  "slot": {
+    "volume": 3666.653074477925,
+    "faces": 106,
+    "edges": 276,
+    "cells": 12
+  },
+  "ice_ray": {
+    "volume": 3434.6989284760316,
+    "faces": 106,
+    "edges": 252,
+    "cells": 20
+  },
+  "cylinder": {
+    "volume": 14020.736665699465,
+    "faces": 47,
+    "edges": 72,
+    "cells": 22
+  }
+}

@@ -1,0 +1,151 @@
+use crate::{cells::*, host::*, math::js_round, surface::Plane};
+use serde_json::Value;
+
+pub struct Params {
+    pub faces: Vec<SelectionFace>,
+    pub grid: GridSpec,
+    pub shape_name: String,
+    pub margin: f64,
+    pub depth: f64,
+    pub max_cells: usize,
+    pub max_bands: usize,
+    pub raised: bool,
+    pub straight: bool,
+    pub group: bool,
+    advanced: bool,
+}
+impl Params {
+    pub fn parse(raw: &str) -> Result<Self> {
+        let mut v: Value = serde_json::from_str(if raw.is_empty() { "{}" } else { raw })
+            .map_err(|_| invalid("params", "invalid JSON parameters"))?;
+        if v["faces"].as_array().is_none_or(Vec::is_empty) {
+            return Err(invalid("faces", "select at least one target face"));
+        }
+        let faces: Vec<SelectionFace> = serde_json::from_value(v["faces"].take())
+            .map_err(|_| invalid("faces", "Each selected face must belong to a valid body."))?;
+        let choice = |k: &str, default: &'static str| {
+            if v[k].is_null() {
+                default
+            } else {
+                v[k].as_str().unwrap_or("")
+            }
+        };
+        let raised = match choice("mode", "cut") {
+            "cut" => false,
+            "raised" => true,
+            _ => return Err(invalid("mode", "must be \"cut\" or \"raised\"")),
+        };
+        let shape_name = choice("shape", "hexagon");
+        let shape = serde_json::from_value(Value::from(shape_name))
+            .map_err(|_| invalid("shape", format!("unsupported shape \"{shape_name}\"")))?;
+        let dot_grid = match choice("dot_grid", "hexagonal") {
+            "square" => DotGrid::Square,
+            "hexagonal" => DotGrid::Hexagonal,
+            _ => return Err(invalid("dot_grid", "must be \"hexagonal\" or \"square\"")),
+        };
+        let clip = match choice("clip", "snap") {
+            "snap" => CellClip::Snap,
+            "whole" => CellClip::Whole,
+            "free" => CellClip::Free,
+            _ => return Err(invalid("clip", "must be \"whole\", \"snap\", or \"free\"")),
+        };
+        let num = |field: &str, default: f64, min: f64, max: f64| {
+            let n = match &v[field] {
+                Value::Null => default,
+                Value::String(s) => {
+                    if s.trim().is_empty() {
+                        0.
+                    } else {
+                        s.trim().parse().unwrap_or(f64::NAN)
+                    }
+                }
+                Value::Bool(b) => u8::from(*b) as f64,
+                n => n.as_f64().unwrap_or(f64::NAN),
+            };
+            if (min..=max).contains(&n) {
+                Ok(n)
+            } else {
+                Err(invalid(
+                    field,
+                    format!("must be a finite number between {min} and {max}"),
+                ))
+            }
+        };
+        let sides = js_round(num("sides", 8., 3., 16.)?) as usize;
+        let slot_ratio = num("slot_ratio", 2.5, 1.2, 8.)?;
+        let size = num("size", 6., 0.4, 500.)?;
+        let web = num("web", 1.5, 0.2, 200.)?;
+        let depth = num("depth", 2., 0.05, 500.)?;
+        let margin = num("margin", 1.5, 0., 200.)?;
+        let angle_deg = num("angle", 0., -360., 360.)?;
+        let straight = match choice("projection", "conformal") {
+            "straight" => true,
+            "conformal" => false,
+            _ => {
+                return Err(invalid(
+                    "projection",
+                    "must be \"conformal\" or \"straight\"",
+                ));
+            }
+        };
+        let seed = js_round(num("seed", 0., -1e6, 1e6)?) as i32;
+        let irregularity = num("irregularity", 0.7, 0., 1.)?;
+        let max_cells = js_round(num("max_cells", 1000., 1., 2000.)?) as usize;
+        let max_bands = if faces.len() == 1 {
+            14
+        } else {
+            (13 / faces.len()).clamp(4, 6)
+        };
+        let grid = GridSpec {
+            shape,
+            clip,
+            size,
+            web,
+            angle_deg,
+            dot_grid,
+            sides,
+            slot_ratio,
+            seed,
+            irregularity,
+            wrap_width: None,
+            seamless_wrap: v["seamless_wrap"] != false,
+            center_origin: false,
+        };
+        Ok(Self {
+            faces,
+            grid,
+            shape_name: shape_name.into(),
+            margin,
+            depth,
+            max_cells,
+            max_bands,
+            raised,
+            straight,
+            group: v["group_timeline"] != false,
+            advanced: v["advanced"] == true,
+        })
+    }
+    pub fn multi_cap(&self) -> usize {
+        if self.advanced {
+            self.max_cells
+        } else {
+            self.max_cells.max(600)
+        }
+    }
+    pub fn spec(&self, plane: &Plane, wrap_width: Option<f64>, center_origin: bool) -> GridSpec {
+        // Match JS Math.imul and zero-fill shift for stable Preview/Apply layouts.
+        let mut h = (self.grid.seed as u32).wrapping_mul(2654435761) ^ 0x9e3779b9;
+        for (v, factor) in [(plane.origin, 10.), (plane.x_dir, 100.)] {
+            for x in v {
+                h = (h ^ js_round(x * factor) as i64 as u32).wrapping_mul(0x85ebca6b);
+                h ^= h >> 13;
+            }
+        }
+        GridSpec {
+            seed: h as i32,
+            wrap_width,
+            center_origin,
+            ..self.grid
+        }
+    }
+}

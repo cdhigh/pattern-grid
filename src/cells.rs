@@ -1,0 +1,750 @@
+//! Cell geometry and lattice layout in sketch coordinates (millimetres).
+use crate::math::*;
+use serde::{Deserialize, Serialize};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
+
+mod clip;
+mod procedural;
+pub use clip::clip_cells_to_boundary;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellShape {
+    #[default]
+    Hexagon,
+    Square,
+    Triangle,
+    Circle,
+    Polygon,
+    Slot,
+    Quatrefoil,
+    Kumiko,
+    IceRay,
+    Voronoi,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DotGrid {
+    #[default]
+    Hexagonal,
+    Square,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellClip {
+    Whole,
+    #[default]
+    Snap,
+    Free,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GridSpec {
+    pub shape: CellShape,
+    pub clip: CellClip,
+    pub size: f64,
+    pub web: f64,
+    pub angle_deg: f64,
+    pub dot_grid: DotGrid,
+    pub sides: usize,
+    pub slot_ratio: f64,
+    pub seed: i32,
+    pub irregularity: f64,
+    pub wrap_width: Option<f64>,
+    pub seamless_wrap: bool,
+    pub center_origin: bool,
+}
+impl Default for GridSpec {
+    fn default() -> Self {
+        Self {
+            shape: CellShape::Hexagon,
+            clip: CellClip::Snap,
+            size: 6.,
+            web: 1.5,
+            angle_deg: 0.,
+            dot_grid: DotGrid::Hexagonal,
+            sides: 8,
+            slot_ratio: 2.5,
+            seed: 0,
+            irregularity: 0.7,
+            wrap_width: None,
+            seamless_wrap: true,
+            center_origin: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CellKind {
+    Circle,
+    Slot,
+    Quatrefoil,
+    #[default]
+    FreePoly,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Lattice {
+    pub group_key: String,
+    pub row: i32,
+    pub col: i32,
+    pub step_col: Vec2,
+    pub step_row: Vec2,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CellCandidate {
+    pub kind: CellKind,
+    pub center: Vec2,
+    pub diameter: f64,
+    pub sides: usize,
+    pub angle_deg: f64,
+    pub slot_half_len: f64,
+    pub vertices: Vec<Vec2>,
+    pub check_points: Vec<Vec2>,
+    pub outer_radius: f64,
+    pub lattice: Option<Lattice>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Domain2D {
+    pub u_min: f64,
+    pub u_max: f64,
+    pub v_min: f64,
+    pub v_max: f64,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct CellExtents {
+    pub half_u: f64,
+    pub half_v: f64,
+    pub ext_up: f64,
+    pub ext_down: f64,
+    pub outer_radius: f64,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct LatticePitch {
+    pub pitch_x: f64,
+    pub pitch_y: f64,
+    pub stagger: f64,
+    pub outer_radius: f64,
+}
+
+fn radians(deg: f64) -> f64 {
+    deg * PI / 180.
+}
+fn radial_vertices(center: Vec2, radius: f64, sides: usize, base: f64) -> Vec<Vec2> {
+    (0..sides)
+        .map(|i| {
+            let (s, c) = (base + i as f64 * TAU / sides as f64).sin_cos();
+            add2(center, [radius * c, radius * s])
+        })
+        .collect()
+}
+
+pub fn regular_poly_vertices(
+    center: Vec2,
+    diameter: f64,
+    sides: usize,
+    angle_deg: f64,
+) -> Vec<Vec2> {
+    radial_vertices(
+        center,
+        diameter * 0.5 / (PI / sides as f64).cos(),
+        sides,
+        radians(angle_deg),
+    )
+}
+pub fn circle_check_points(center: Vec2, radius: f64, count: usize) -> Vec<Vec2> {
+    radial_vertices(center, radius, count, 0.)
+}
+
+fn transform_points(local: &[Vec2], center: Vec2, angle_deg: f64) -> Vec<Vec2> {
+    let (s, c) = radians(angle_deg).sin_cos();
+    local
+        .iter()
+        .map(|&[x, y]| add2(center, [x * c - y * s, x * s + y * c]))
+        .collect()
+}
+
+pub fn slot_check_points(center: Vec2, width: f64, half: f64, angle_deg: f64) -> Vec<Vec2> {
+    let r = width * 0.5;
+    transform_points(
+        &[
+            [half + r, 0.],
+            [-half - r, 0.],
+            [half, r],
+            [half, -r],
+            [-half, r],
+            [-half, -r],
+            [0., r],
+            [0., -r],
+        ],
+        center,
+        angle_deg,
+    )
+}
+
+pub fn quatrefoil_check_points(center: Vec2, size: f64, angle_deg: f64) -> Vec<Vec2> {
+    let r = size * 0.25;
+    let s = r * FRAC_1_SQRT_2;
+    transform_points(
+        &[
+            [r, -r],
+            [r + s, -s],
+            [2. * r, 0.],
+            [r + s, s],
+            [r, r],
+            [s, r + s],
+            [0., 2. * r],
+            [-s, r + s],
+            [-r, r],
+            [-r - s, s],
+            [-2. * r, 0.],
+            [-r - s, -s],
+            [-r, -r],
+            [-s, -r - s],
+            [0., -2. * r],
+            [s, -r - s],
+        ],
+        center,
+        angle_deg,
+    )
+}
+
+/// Approximate each of the four semicircular lobes at the requested preview resolution.
+pub fn quatrefoil_poly_vertices(
+    center: Vec2,
+    size: f64,
+    angle_deg: f64,
+    steps_per_lobe: usize,
+) -> Vec<Vec2> {
+    let r = size * 0.25;
+    let mut pts = Vec::with_capacity(steps_per_lobe * 4);
+    let (sin, cos) = radians(angle_deg).sin_cos();
+    for (origin, base) in [
+        ([r, 0.], -PI / 2.),
+        ([0., r], 0.),
+        ([-r, 0.], PI / 2.),
+        ([0., -r], PI),
+    ] {
+        for i in 0..steps_per_lobe {
+            let (s, c) = (base + i as f64 * PI / steps_per_lobe as f64).sin_cos();
+            let [x, y] = add2(origin, [r * c, r * s]);
+            pts.push(add2(center, [x * cos - y * sin, x * sin + y * cos]));
+        }
+    }
+    pts
+}
+
+pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> CellCandidate {
+    let GridSpec {
+        shape,
+        size,
+        angle_deg,
+        ..
+    } = *spec;
+    let mut cell = CellCandidate {
+        center,
+        diameter: size,
+        angle_deg,
+        outer_radius: size * 0.5,
+        ..Default::default()
+    };
+    use CellShape::*;
+    match shape {
+        Circle => {
+            cell.kind = CellKind::Circle;
+            cell.angle_deg = 0.;
+            cell.check_points = circle_check_points(center, size * 0.5, 8);
+        }
+        Slot => {
+            cell.kind = CellKind::Slot;
+            let length = size * spec.slot_ratio.max(1.2);
+            cell.slot_half_len = ((length - size) * 0.5).max(0.1);
+            cell.check_points = slot_check_points(center, size, cell.slot_half_len, angle_deg);
+            cell.outer_radius = length * 0.5;
+        }
+        Quatrefoil => {
+            cell.kind = CellKind::Quatrefoil;
+            cell.check_points = quatrefoil_check_points(center, size, angle_deg);
+        }
+        _ => {
+            if matches!(shape, Triangle | Kumiko) {
+                cell.sides = 3;
+                cell.angle_deg += if flip_triangle { -90. } else { 90. };
+                cell.outer_radius = size;
+            } else {
+                cell.sides = match shape {
+                    Hexagon => 6,
+                    Square => 4,
+                    _ => spec.sides.clamp(3, 16),
+                };
+                cell.angle_deg += 180. / cell.sides as f64;
+                cell.outer_radius = size * 0.5 / (PI / cell.sides as f64).cos();
+            }
+            cell.vertices = regular_poly_vertices(center, size, cell.sides, cell.angle_deg);
+            cell.check_points = cell.vertices.clone();
+        }
+    }
+    cell
+}
+
+pub fn cell_extents(spec: &GridSpec, flip_triangle: bool) -> CellExtents {
+    let cell = build_single_cell([0.; 2], spec, flip_triangle);
+    let (mut half_u, mut ext_up, mut ext_down) = (0.1_f64, 0.1_f64, 0.1_f64);
+    for [x, y] in cell.check_points {
+        half_u = half_u.max(x.abs());
+        ext_up = ext_up.max(y);
+        ext_down = ext_down.max(-y);
+    }
+    CellExtents {
+        half_u,
+        half_v: ext_up.max(ext_down),
+        ext_up,
+        ext_down,
+        outer_radius: cell.outer_radius,
+    }
+}
+
+pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
+    use CellShape::*;
+    let GridSpec {
+        size,
+        web,
+        shape,
+        dot_grid,
+        ..
+    } = *spec;
+    let p = size + web;
+    let hex = dot_grid == DotGrid::Hexagonal;
+    let stagger = if hex { 0.5 } else { 0. };
+    let h = p * (3_f64.sqrt() / 2.);
+    let (pitch_x, pitch_y, stagger, outer_radius) = match shape {
+        Hexagon => (p, h, 0.5, size * 0.5 / (PI / 6.).cos()),
+        Square => (p, p, 0., size * 0.5 * SQRT_2),
+        Triangle | Kumiko => (3_f64.sqrt() * p, 1.5 * p, 0.5, size),
+        Slot => {
+            let length = size * spec.slot_ratio.max(1.2);
+            (length + web, p, stagger, length * 0.5)
+        }
+        Quatrefoil if hex => {
+            let step = size / 4. + (size / 2. + web) / SQRT_2;
+            (2. * step, step, 0.5, size * 0.5)
+        }
+        _ => (p, if hex { h } else { p }, stagger, size * 0.5),
+    };
+    LatticePitch {
+        pitch_x,
+        pitch_y,
+        stagger,
+        outer_radius,
+    }
+}
+
+fn centroid(poly: &[Vec2]) -> Vec2 {
+    poly.iter()
+        .copied()
+        .fold([0.; 2], add2)
+        .map(|n| n / poly.len() as f64)
+}
+fn radius_sq(poly: &[Vec2], center: Vec2) -> f64 {
+    poly.iter().map(|&p| dist_sq2(p, center)).fold(0., f64::max)
+}
+fn free_poly(vertices: Vec<Vec2>, diameter: f64) -> CellCandidate {
+    let center = centroid(&vertices);
+    CellCandidate {
+        center,
+        outer_radius: radius_sq(&vertices, center).sqrt(),
+        diameter,
+        check_points: vertices.clone(),
+        vertices,
+        ..Default::default()
+    }
+}
+
+fn phase(span: f64, extent: f64, pitch: f64) -> f64 {
+    if span >= 2. * extent {
+        let fit = ((span - 2. * extent) / pitch).floor() as i64;
+        if fit % 2 == 1 {
+            return pitch * 0.5;
+        }
+    }
+    0.
+}
+
+/// Precompute the repeated cell geometry, including all rotations. Only translate
+/// cells whose bounding circles intersect the approximate sketch domain.
+struct Template {
+    cell: CellCandidate,
+    keys: [String; 2],
+}
+
+impl Template {
+    fn new(cell: CellCandidate, key: &str) -> Self {
+        Self {
+            cell,
+            keys: [format!("{key}_0"), format!("{key}_1")],
+        }
+    }
+
+    fn place(&self, origin: Vec2, lattice: Lattice) -> CellCandidate {
+        let cell = &self.cell;
+        let check_points: Vec<_> = cell.check_points.iter().map(|&v| add2(origin, v)).collect();
+        let vertices = if cell.vertices.is_empty() {
+            vec![]
+        } else {
+            check_points.clone()
+        };
+        CellCandidate {
+            center: add2(origin, cell.center),
+            kind: cell.kind,
+            angle_deg: cell.angle_deg,
+            diameter: cell.diameter,
+            sides: cell.sides,
+            slot_half_len: cell.slot_half_len,
+            outer_radius: cell.outer_radius,
+            check_points,
+            vertices,
+            lattice: Some(lattice),
+        }
+    }
+}
+
+fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
+    use CellShape::*;
+    let tag = if flip { "dn" } else { "up" };
+    if spec.shape != Kumiko {
+        let cell = build_single_cell([0.; 2], spec, flip);
+        let key = match spec.shape {
+            Triangle => format!("tri_{tag}"),
+            Circle => "circle".into(),
+            Slot => "slot".into(),
+            Quatrefoil => "quatrefoil".into(),
+            _ => format!("poly{}", cell.sides),
+        };
+        return vec![Template::new(cell, &key)];
+    }
+    // Asanoha divides each equilateral triangle into three 120-30-30
+    // triangles, inset by half the web on every edge.
+    let base = r_eff - spec.web * 0.5;
+    let apex = spec.web / 3_f64.sqrt();
+    let h = base - apex;
+    if h < 0.15 {
+        return vec![];
+    }
+    let half = h * 3_f64.sqrt();
+    let rad = radians(spec.angle_deg + if flip { -90. } else { 90. });
+    (0..3)
+        .map(|k| {
+            let (y, x) = (rad + (k as f64 + 0.5) * (TAU / 3.)).sin_cos();
+            let verts = vec![
+                [apex * x, apex * y],
+                [base * x + half * y, base * y - half * x],
+                [base * x - half * y, base * y + half * x],
+            ];
+            let mut cell = free_poly(verts, 2. * h);
+            cell.sides = 3;
+            Template::new(cell, &format!("kumiko_{tag}_{k}"))
+        })
+        .collect()
+}
+
+/// Generate candidates in row-major order before exact contour or solid tests.
+pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
+    use CellShape::*;
+    match spec.shape {
+        Voronoi => return procedural::voronoi(domain, spec, margin),
+        IceRay => return procedural::ice_ray(domain, spec, margin),
+        _ => {}
+    }
+    let width = domain.u_max - domain.u_min;
+    let height = domain.v_max - domain.v_min;
+    let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    let aligned = |period: f64| (spec.angle_deg % period + period) % period < 0.5;
+    let seamless = wrap.is_some() && spec.seamless_wrap && aligned(180.);
+    let wrap_width = wrap.unwrap_or_default();
+    let mut grid = *spec;
+    let mut wrap_cols = 0;
+    let LatticePitch {
+        mut pitch_x,
+        mut pitch_y,
+        stagger,
+        ..
+    } = lattice_pitch(spec);
+    let paired = matches!(spec.shape, Triangle | Kumiko);
+    if seamless {
+        wrap_cols = (wrap_width / pitch_x).round().max(3.) as i32;
+        let pitch = wrap_width / wrap_cols as f64;
+        let scale = pitch / pitch_x;
+        pitch_x = pitch;
+        if scale < 1. {
+            grid.size = (grid.size * scale).max(0.4);
+        }
+        if spec.shape == Hexagon
+            || paired
+            || (spec.shape == Circle && spec.dot_grid == DotGrid::Hexagonal)
+        {
+            pitch_y = pitch_x * (3_f64.sqrt() / 2.);
+        } else if spec.shape == Quatrefoil && spec.dot_grid == DotGrid::Hexagonal {
+            pitch_y = pitch_x * 0.5;
+        }
+    }
+    let mut phase_x = 0.;
+    let mut phase_y = 0.;
+    if !spec.center_origin && aligned(90.) {
+        let half_v = match spec.shape {
+            Hexagon => grid.size * 0.5 / (PI / 6.).cos(),
+            Triangle | Kumiko => grid.size,
+            Polygon => grid.size * 0.5 / (PI / grid.sides.clamp(3, 16) as f64).cos(),
+            _ => grid.size * 0.5,
+        };
+        phase_y = phase(height - 2. * margin, half_v, pitch_y);
+        if !seamless {
+            let half_u = if spec.shape == Slot {
+                grid.size * spec.slot_ratio.max(1.2) * 0.5
+            } else {
+                half_v
+            };
+            phase_x = phase(width - 2. * margin, half_u, pitch_x);
+        }
+    }
+    let r_eff = if seamless {
+        pitch_x / (2. * 3_f64.sqrt())
+    } else {
+        (grid.size + grid.web) * 0.5
+    };
+    let up = templates(&grid, r_eff, false);
+    if up.is_empty() {
+        return vec![];
+    }
+    let down = if paired {
+        templates(&grid, r_eff, true)
+    } else {
+        vec![]
+    };
+    let (s, c) = radians(spec.angle_deg).sin_cos();
+    let rotate = |x: f64, y: f64| [x * c - y * s, x * s + y * c];
+    let step_col = rotate(pitch_x, 0.);
+    let step_row = rotate(0., if stagger > 0. { pitch_y * 2. } else { pitch_y });
+    let origin = [
+        if seamless {
+            0.
+        } else {
+            (domain.u_min + domain.u_max) * 0.5
+        },
+        (domain.v_min + domain.v_max) * 0.5,
+    ];
+    let partial = spec.clip != CellClip::Whole && spec.shape != Quatrefoil;
+    let fits = |[x, y]: Vec2, r: f64| {
+        let pad = if partial { -r } else { r };
+        let x_ok = if let Some(w) = wrap {
+            x >= -w * 0.5 - 1e-6 && x < w * 0.5 - 1e-6
+        } else {
+            x - pad >= domain.u_min + margin - 0.5 && x + pad <= domain.u_max - margin + 0.5
+        };
+        x_ok && y - pad >= domain.v_min + margin - 0.5 && y + pad <= domain.v_max - margin + 0.5
+    };
+
+    let diag = (width * 0.5).hypot(height * 0.5) + pitch_x + pitch_y;
+    let max_col = ((diag / pitch_x).ceil() + 1.) as i32;
+    let max_row = ((diag / pitch_y).ceil() + 1.) as i32;
+    let mut cells = Vec::new();
+    // Intersect each row with an expanded domain before visiting its columns.
+    // Narrow/long panels would otherwise require a full diagonal-sized square.
+    let reach = up
+        .iter()
+        .chain(&down)
+        .map(|t| len2(t.cell.center) + t.cell.outer_radius)
+        .fold(0., f64::max)
+        + if paired { pitch_x * 0.5 + r_eff } else { 0. }
+        + 1.;
+    let half_u = wrap.map_or(width.abs() / 2., |w| w / 2. + origin[0].abs()) + reach;
+    let half_v = height.abs() / 2. + reach;
+    for row in -max_row..=max_row {
+        let parity = if stagger > 0. { (row & 1) as usize } else { 0 };
+        let lattice_row = if stagger > 0. { row.div_euclid(2) } else { row };
+        let shift = stagger * pitch_x * parity as f64;
+        let ly = row as f64 * pitch_y + phase_y;
+        if ly.abs() > s.abs() * half_u + c.abs() * half_v {
+            continue;
+        }
+        let (start, end) = if seamless {
+            (0, wrap_cols - 1)
+        } else {
+            let mut lo = -max_col;
+            let mut hi = max_col;
+            for (axis, offset, half) in [(c, -s * ly, half_u), (s, c * ly, half_v)] {
+                if axis.abs() < 1e-10 {
+                    continue;
+                }
+                let mid = (-offset / axis - shift - phase_x) / pitch_x;
+                let radius = half / (axis.abs() * pitch_x);
+                lo = lo.max((mid - radius).floor() as i32);
+                hi = hi.min((mid + radius).ceil() as i32);
+            }
+            (lo, hi)
+        };
+        for col in start..=end {
+            let mut lx = if seamless {
+                -wrap_width / 2. + (col as f64 + 0.5) * pitch_x + shift
+            } else {
+                col as f64 * pitch_x + shift + phase_x
+            };
+            if seamless && lx >= wrap_width / 2. - 1e-5 {
+                lx -= wrap_width;
+            }
+            let mut emit = |templates: &[Template], x: f64, y: f64| {
+                let center = add2(origin, rotate(x, y));
+                for t in templates {
+                    if fits(add2(center, t.cell.center), t.cell.outer_radius) {
+                        cells.push(t.place(
+                            center,
+                            Lattice {
+                                group_key: t.keys[parity].clone(),
+                                row: lattice_row,
+                                col,
+                                step_col,
+                                step_row,
+                            },
+                        ));
+                    }
+                }
+            };
+            emit(&up, lx, ly);
+            if paired {
+                let mut x = lx + pitch_x / 2.;
+                if seamless && x >= wrap_width / 2. {
+                    x -= wrap_width;
+                }
+                emit(&down, x, ly + r_eff);
+            }
+        }
+    }
+    cells
+}
+
+pub(crate) fn bounds(poly: &[Vec2]) -> Domain2D {
+    let mut b = Domain2D {
+        u_min: f64::INFINITY,
+        u_max: f64::NEG_INFINITY,
+        v_min: f64::INFINITY,
+        v_max: f64::NEG_INFINITY,
+    };
+    for &[x, y] in poly {
+        b.u_min = b.u_min.min(x);
+        b.u_max = b.u_max.max(x);
+        b.v_min = b.v_min.min(y);
+        b.v_max = b.v_max.max(y);
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_face_with_interior_hole() {
+        use CellShape::*;
+        // Counts and weighted geometry from ts_src for a 62 x 26 mm face
+        // with a clockwise square opening. Order affects sketch grouping.
+        let reference = [
+            (Circle, 42, 42, 13770.33736),
+            (Square, 50, 24, 14216.46611),
+            (Hexagon, 48, 42, 27701.50141),
+            (Slot, 23, 13, 4002.86046),
+            (Quatrefoil, 22, 18, 1496.48519),
+            (Triangle, 38, 27, 18970.51101),
+            (Kumiko, 92, 56, 31903.97316),
+            (Polygon, 42, 42, 26488.78566),
+            (Voronoi, 27, 27, 15785.55126),
+        ];
+        let d = Domain2D {
+            u_min: -31.,
+            u_max: 31.,
+            v_min: -14.,
+            v_max: 12.,
+        };
+        let boundary = [[-31., -14.], [31., -14.], [31., 12.], [-31., 12.]];
+        let holes = [vec![[2., 2.], [2., -2.], [-2., -2.], [-2., 2.]]];
+        for (shape, generated, kept, expected) in reference {
+            let spec = GridSpec {
+                shape,
+                seed: -1727182528,
+                ..Default::default()
+            };
+            let raw = generate_cells(d, &spec, 1.2);
+            assert_eq!(raw.len(), generated, "{shape:?}");
+            let result = clip_cells_to_boundary(raw, &boundary, &holes, &spec, 1.2, false);
+            assert_eq!(result.len(), kept, "{shape:?}");
+            let sum: f64 = result
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    (i + 1) as f64
+                        * (c.center[0]
+                            + c.center[1] * 0.5
+                            + c.outer_radius * 2.
+                            + poly_area2(&c.vertices))
+                })
+                .sum();
+            assert!((sum - expected).abs() < 1e-5, "{shape:?}: {sum}");
+        }
+    }
+
+    #[test]
+    fn seamless_lattice_has_no_repeated_seam() {
+        let d = Domain2D {
+            u_min: -31.,
+            u_max: 31.,
+            v_min: -14.,
+            v_max: 12.,
+        };
+        let spec = GridSpec {
+            wrap_width: Some(62.),
+            ..Default::default()
+        };
+        let cells = generate_cells(d, &spec, 1.2);
+        assert_eq!(cells.len(), 40);
+        for row in cells.as_chunks::<8>().0 {
+            let mut xs = row.iter().map(|c| c.center[0]).collect::<Vec<_>>();
+            xs.sort_by(f64::total_cmp);
+            assert!(xs[0] >= -31. && xs[7] < 31.);
+            for pair in xs.windows(2) {
+                assert!((pair[1] - pair[0] - 7.75).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn concave_outline_and_whole_cells() {
+        let outer = [
+            [0., 0.],
+            [0., 40.],
+            [20., 40.],
+            [20., 20.],
+            [40., 20.],
+            [40., 0.],
+        ];
+        let d = Domain2D {
+            u_min: 0.,
+            u_max: 40.,
+            v_min: 0.,
+            v_max: 40.,
+        };
+        let spec = GridSpec {
+            shape: CellShape::Square,
+            clip: CellClip::Whole,
+            ..Default::default()
+        };
+        let raw = generate_cells(d, &spec, 1.);
+        let cells = clip_cells_to_boundary(raw, &outer, &[], &spec, 1., false);
+        assert!(!cells.is_empty());
+        for c in cells {
+            assert_eq!(c.vertices.len(), 4);
+            for p in c.vertices {
+                assert!(point_in_poly2(&outer, p) && dist_to_poly_edges2(&outer, p) >= 0.999);
+            }
+        }
+    }
+}

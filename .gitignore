@@ -25,3 +25,5 @@ rustc-ice-*.txt
 
 node_modules/
 dist/
+__pycache__/
+old_ts/
