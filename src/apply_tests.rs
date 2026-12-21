@@ -4,6 +4,7 @@ use crate::host::Error;
 #[derive(Default)]
 struct Model {
     reject_inner: bool,
+    sphere: bool,
     preview: bool,
     cancel: bool,
     fail: bool,
@@ -41,10 +42,15 @@ impl Runtime for Model {
         self.commands.push((cmd.into(), v.clone()));
         let result = match cmd {
             "plugin.preview" => json!({"preview":self.preview}),
+            "model.faces" if self.sphere => json!({"faces":[{
+                "index":1,"name":"top","point":[0,0,24],"area":7200.,"surface_type":"sphere",
+                "centroid":[0,0,0],"sphere":{"center":[0,0,0],"radius":24.}
+            }]}),
             "model.faces" => json!({"faces":[{
                 "index":1,"name":"top","point":[20,15,4],"area":1200.,"surface_type":"plane",
                 "centroid":[20,15,4],"plane_normal":[0,0,1]
             }]}),
+            "model.edges" if self.sphere => json!({"edges": []}),
             "model.edges" => {
                 let pts = [[0, 0, 4], [40, 0, 4], [40, 30, 4], [0, 30, 4]];
                 let edges:Vec<_>=(0..4).map(|k|{
@@ -64,6 +70,7 @@ impl Runtime for Model {
             }
             "sketch.create" => json!({"sketch":self.commands.len()}),
             "sketch.circle.center"
+            | "sketch.arc.three_point"
             | "sketch.polygon.circumscribed"
             | "sketch.slot.center_to_center"
             | "sketch.line" => json!({"created":{"curves":["c1"]}}),
@@ -71,7 +78,8 @@ impl Runtime for Model {
             "solid.emboss" | "solid.extrude" => {
                 json!({"feature":self.commands.len(),"name":"feature"})
             }
-            "sketch.pattern.rectangular"
+            "sketch.pattern.circular"
+            | "sketch.pattern.rectangular"
             | "sketch.finish"
             | "sketch.insert_dxf"
             | "browser.visibility"
@@ -90,6 +98,56 @@ fn apply(model: &mut Model, params: Value) -> Value {
 }
 
 #[test]
+fn procedural_sphere_previews_a_solid_sample_and_run_respects_cut_depth() {
+    for shape in ["concentric", "kumiko", "ice_ray", "voronoi"] {
+        let params =
+            json!({"faces":[{"body":"A","index":1}],"shape":shape,"depth":2,"hub_diameter":6});
+        let mut preview = Model {
+            sphere: true,
+            preview: true,
+            ..Default::default()
+        };
+        let out = apply(&mut preview, params.clone());
+        assert_eq!(preview.count("sketch.create"), 1, "{shape}");
+        if shape == "concentric" {
+            assert_eq!(out["total_cells"], 16);
+            assert_eq!(preview.count("sketch.arc.three_point"), 4);
+            assert_eq!(preview.count("sketch.pattern.circular"), 2);
+            assert_eq!(preview.first("sketch.pattern.circular")["count"], 8);
+        } else {
+            assert_eq!(out["total_cells"], 4, "{shape}");
+            assert!((1..=4).contains(&preview.count("sketch.line")), "{shape}");
+        }
+        assert_eq!(preview.count("solid.extrude"), 1, "{shape}");
+        assert_eq!(preview.first("solid.extrude")["to_offset"], 2., "{shape}");
+        assert!(
+            preview.first("sketch.create")["plane"]["origin"][2]
+                .as_f64()
+                .unwrap()
+                > 24.,
+            "{shape}: preview uses the picked side"
+        );
+        let mut commit = Model {
+            sphere: true,
+            ..Default::default()
+        };
+        apply(&mut commit, params);
+        assert_eq!(commit.count("solid.extrude"), 6, "{shape}");
+        for (_, args) in commit
+            .commands
+            .iter()
+            .filter(|(cmd, _)| cmd == "solid.extrude")
+        {
+            assert_eq!(args["to_offset"], 2., "{shape}");
+            assert!(
+                args["to"].is_array() && args.get("distance").is_none(),
+                "{shape}"
+            );
+        }
+    }
+}
+
+#[test]
 fn validates_before_any_host_calls() {
     let mut model = Model::default();
     for (raw, field) in [
@@ -98,6 +156,14 @@ fn validates_before_any_host_calls() {
         (r#"{"faces":[{"body":"b"}],"size":0.39}"#, "size"),
         (r#"{"faces":[{"body":"b"}],"shape":"hex"}"#, "shape"),
         (r#"{"faces":[{"body":"b"}],"depth":501}"#, "depth"),
+        (
+            r#"{"faces":[{"body":"b"}],"shape":"concentric","spokes":0}"#,
+            "spokes",
+        ),
+        (
+            r#"{"faces":[{"body":"b"}],"shape":"concentric","ring_spacing":1.5}"#,
+            "ring_spacing",
+        ),
     ] {
         assert!(
             matches!(execute(&mut model,"apply",raw),Err(Error::InvalidInput(e)) if e.field==field)
@@ -107,6 +173,26 @@ fn validates_before_any_host_calls() {
         matches!(execute(&mut model,"foo","{}"),Err(Error::InvalidInput(e)) if e.field=="entry")
     );
     assert!(model.commands.is_empty());
+}
+
+#[test]
+fn concentric_preview_and_commit_draw_the_same_openings() {
+    let mut preview = Model {
+        preview: true,
+        ..Default::default()
+    };
+    let mut commit = Model::default();
+    let params = json!({"faces":[{"body":"A","index":1}],"shape":"concentric",
+        "spokes":6,"ring_spacing":5,"hub_diameter":3,"web":1});
+    let out = apply(&mut preview, params.clone());
+    let full = apply(&mut commit, params);
+    assert_eq!(out["details"], full["details"]);
+    assert_eq!(full["total_cells"], 12);
+    assert_eq!(preview.count("sketch.line"), 12);
+    assert_eq!(preview.first("sketch.line")["closed"], true);
+    let dxf = commit.first("sketch.insert_dxf")["text"].as_str().unwrap();
+    assert_eq!(dxf.matches("0\nLWPOLYLINE\n").count(), 12);
+    assert_eq!(dxf.matches("\n42\n-").count(), 12);
 }
 #[test]
 fn batches_queries_and_visibility_across_faces() {
@@ -122,6 +208,7 @@ fn batches_queries_and_visibility_across_faces() {
     assert_eq!(model.count("model.edges"), 1);
     assert_eq!(model.count("sketch.insert_dxf"), 3);
     assert_eq!(model.count("timeline.group"), 3);
+    assert_eq!(model.first("timeline.group")["name"], "P");
     assert_eq!(model.count("browser.visibility"), 1);
     assert_eq!(model.first("solid.extrude")["operation"], "join");
     assert_eq!(model.first("solid.extrude")["distance"], 2.25);

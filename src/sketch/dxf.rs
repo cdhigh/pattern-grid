@@ -156,6 +156,17 @@ fn append(out: &mut String, buf: &mut Vec<[i64; 2]>, cell: CellCandidate) {
             }
         }
         CellKind::FreePoly => {
+            if !cell.arc_outline.is_empty() {
+                writeln!(out, "0\nLWPOLYLINE\n70\n1\n90\n{}", cell.arc_outline.len()).unwrap();
+                for (point, bulge) in cell.arc_outline {
+                    vertex(out, point.map(quantize));
+                    if bulge != 0. {
+                        out.push_str("42\n");
+                        number(out, quantize(bulge));
+                    }
+                }
+                return;
+            }
             let points = if cell.vertices.len() >= 3 {
                 cell.vertices
             } else {

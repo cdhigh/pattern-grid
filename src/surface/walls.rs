@@ -514,9 +514,17 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
             seam = Some(w);
         }
     }
+    let planar_kumiko = is_plane && params.grid.shape == CellShape::Kumiko;
+    if planar_kumiko && boundary.outer.len() >= 3 {
+        domain = boundary.bounds();
+    }
     let clearance = if is_plane { 0.5 } else { 2.5 };
     let plane = frame.plane(hi + clearance);
-    let spec = params.spec(&plane, None, is_plane && boundary.circular(domain));
+    let spec = params.spec(
+        &plane,
+        None,
+        is_plane && (planar_kumiko || boundary.circular(domain)),
+    );
     let candidates = generate_cells(domain, &spec, params.margin);
     let kept = clip_cells_to_boundary(
         candidates,

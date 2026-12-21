@@ -1,7 +1,10 @@
 use super::*;
 
+mod globe;
+
 pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan> {
-    let SphereInfo { center, radius: r } = i.face.sphere.unwrap();
+    let sphere = i.face.sphere.unwrap();
+    let SphereInfo { center, radius: r } = sphere;
     let boundary = boundary(i);
     let edges = if boundary.is_empty() {
         i.edges
@@ -46,15 +49,41 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
         (i.pick_point, &hits[1])
     };
     let convex = outward(hit, norm3(sub3(pt, center)).unwrap_or(pole));
-    let b = ortho_basis(pole);
-    let safe = r * 55_f64.to_radians().sin();
+    let procedural = procedural(&p.grid);
+    let spherical_cut = procedural && !p.raised;
+    let radius_limit = if spherical_cut && convex {
+        if p.depth >= r {
+            return Err(invalid(
+                "depth",
+                "Cut depth must be less than the sphere radius.",
+            ));
+        }
+        // The projected outline has to reach the smaller termination sphere.
+        r - p.depth - 0.001
+    } else {
+        r
+    };
+    let b = ortho_basis(if spherical_cut {
+        oriented(pole, convex)
+    } else {
+        pole
+    });
+    let safe = (r * 55_f64.to_radians().sin()).min(radius_limit.max(0.));
     let origin = |dir, off: f64| {
         add3(
             center,
             scale3(dir, if convex { r + off } else { (r - off).max(0.2) }),
         )
     };
-    let plane = Plane::rounded(origin(pole, 2.), b.x, b.y);
+    let clearance = |span: f64| {
+        if spherical_cut && !convex {
+            // Place the whole sketch in the cavity, including over its farthest opening.
+            sag(r, span) + 2_f64.min(r * 0.1)
+        } else {
+            2.
+        }
+    };
+    let plane = Plane::rounded(origin(pole, clearance(safe)), b.x, b.y);
     let spec = p.spec(&plane, None, false);
     let domain = centered(safe, safe);
     let mut plan = Plan {
@@ -63,7 +92,8 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
         domain,
         extrude_sweep_distance: r * 1.2,
         plane_clearance: 2.,
-        face_pick_point: round3(pt),
+        face_pick_point: round3(if procedural { i.pick_point } else { pt }),
+        sphere_preview: procedural.then_some(sphere),
         ..Default::default()
     };
     let map = |x, y, d, limit: f64, pt: Vec2| {
@@ -81,23 +111,57 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
     };
     if p.straight {
         let mut raw = generate_cells(domain, &spec, p.margin);
-        raw.retain(|c| len2(c.center) + c.outer_radius + p.margin <= safe);
-        plan.cells = filter_cells_by_classify(
+        raw.retain(|c| {
+            if spherical_cut {
+                c.check_points
+                    .iter()
+                    .all(|&q| len2(q) + p.margin <= safe + 1e-8)
+            } else {
+                len2(c.center) + c.outer_radius + p.margin <= safe
+            }
+        });
+        let cells = filter_cells_by_classify(
             ctx,
             i,
             domain,
             p.max_cells,
             raw,
-            |pt| map(b.x, b.y, pole, safe * safe, pt),
+            |pt| {
+                map(
+                    b.x,
+                    b.y,
+                    pole,
+                    if spherical_cut { r * r } else { safe * safe },
+                    pt,
+                )
+            },
             p.margin,
         )?;
+        if spherical_cut {
+            plan.cut_to = cells
+                .first()
+                .and_then(|cell| map(b.x, b.y, pole, r * r, cell.center))
+                .map(round3);
+        }
+        plan.cells = cells;
+        return Ok(plan);
+    }
+    let closed =
+        edges.is_empty() || (boundary.is_empty() && i.face.area >= 4. * PI * r * r * 0.999999);
+    if closed
+        && matches!(
+            spec.shape,
+            CellShape::Voronoi | CellShape::IceRay | CellShape::Kumiko
+        )
+    {
+        plan.ops = Some(globe::layout(ctx, sphere, convex, p, &spec)?);
         return Ok(plan);
     }
     let ops = plan.ops.insert(vec![]);
     let margin = if full { 0. } else { p.margin };
     let cap = p.multi_cap();
-    if procedural(&spec) {
-        let half = r * 0.62;
+    if procedural {
+        let half = (r * 0.62).min(radius_limit.max(0.));
         let sag = r
             * (1.
                 - ((half * std::f64::consts::SQRT_2 / r).min(0.95))
@@ -121,7 +185,11 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             };
             let mut cells = generate_cells(centered(half, half), &s, margin.max(s.web * 0.5));
             if full {
-                cells.retain(|c| within(c, half, half))
+                // Concentric generation already fits the entire outer circle inside the
+                // patch. A bounding circle around one sector can extend past it.
+                if s.shape != CellShape::Concentric {
+                    cells.retain(|c| within(c, half, half));
+                }
             } else {
                 cells = filter_probes(
                     ctx,
@@ -133,13 +201,23 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                     256,
                 )?
             }
+            if spherical_cut && convex {
+                cells.retain(|cell| cell.check_points.iter().all(|&q| len2(q) <= radius_limit));
+            }
             if cells.is_empty() {
                 continue;
             }
             cells.truncate((cap / 6).max(1));
+            let cut_to = if spherical_cut {
+                // A classified opening on this patch identifies the original near-side sphere.
+                map(b.x, b.y, d, r * r, cells[0].center).map(round3)
+            } else {
+                None
+            };
             ops.push(RingOp {
-                plane: Plane::rounded(origin(d, 2.), b.x, b.y),
+                plane: Plane::rounded(origin(d, clearance(half)), b.x, b.y),
                 cells,
+                cut_to,
                 cut_distance: (r * 0.85).min(2. + p.depth + sag + 0.5),
                 raised_start_offset: (2. - p.depth).max(0.),
                 raised_distance: p.depth + sag + 1.8,

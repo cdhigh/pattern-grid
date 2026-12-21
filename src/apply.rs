@@ -1,6 +1,7 @@
 use crate::{
+    cells::{CellShape, GridSpec},
     host::*,
-    math::round_num,
+    math::{dot3, norm3, round_num, sub3},
     params::Params,
     sketch::{self, Drawing},
     surface::*,
@@ -35,20 +36,58 @@ struct FaceJobs {
     multi: bool,
 }
 impl FaceJobs {
-    fn new(mut data: Prepared, preview: bool) -> Self {
+    fn new(mut data: Prepared, preview: bool, grid: &GridSpec) -> Self {
         let plan = &mut data.plan;
         let multi = plan.ops.is_some();
-        let ops = plan.ops.take().unwrap_or_else(|| {
+        let mut ops = plan.ops.take().unwrap_or_else(|| {
             vec![RingOp {
                 plane: plan.plane,
                 cells: std::mem::take(&mut plan.cells),
                 ..Default::default()
             }]
         });
+        if let (true, Some(sphere)) = (preview, plan.sphere_preview)
+            && ops.len() > 1
+        {
+            // Show a representative patch near the pick instead of recalculating the sphere.
+            let pick = sub3(plan.face_pick_point, sphere.center);
+            let score = |op: &RingOp| {
+                dot3(
+                    pick,
+                    norm3(sub3(op.plane.origin, sphere.center)).unwrap_or([0.; 3]),
+                )
+            };
+            let closest = ops
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| score(a).total_cmp(&score(b)))
+                .unwrap()
+                .0;
+            let sample = ops.swap_remove(closest);
+            ops.clear();
+            ops.push(sample);
+        }
         let jobs = ops
             .into_iter()
             .map(|mut op| {
-                let drawing = sketch::plan(std::mem::take(&mut op.cells), op.uniform_tol, preview);
+                let mut cells = std::mem::take(&mut op.cells);
+                let sphere_preview = preview && plan.sphere_preview.is_some();
+                if sphere_preview && grid.shape == CellShape::Concentric {
+                    let drawing = sketch::plan_concentric_preview(&cells, grid.spokes);
+                    return Job { op, drawing };
+                }
+                const SPHERE_PREVIEW_CELLS: usize = 4;
+                if sphere_preview && cells.len() > SPHERE_PREVIEW_CELLS {
+                    // The plugin viewport shows solid changes, so cut a few cells from this patch.
+                    let count = cells.len();
+                    let mut sample: Vec<_> = (0..SPHERE_PREVIEW_CELLS)
+                        .rev()
+                        .map(|i| cells.swap_remove(i * count / SPHERE_PREVIEW_CELLS))
+                        .collect();
+                    sample.reverse();
+                    cells = sample;
+                }
+                let drawing = sketch::plan(cells, op.uniform_tol, preview);
                 Job { op, drawing }
             })
             .filter(|job| job.drawing.calls() > 0)
@@ -125,8 +164,20 @@ fn apply_feature(
         )?;
         return Ok(1);
     };
-    let mut args = json!({"sketch":sketch,"distance":round_num(distance),"direction":"negative",
+    let direction = if op.is_some_and(|op| op.toward_face_outward) {
+        "positive"
+    } else {
+        "negative"
+    };
+    let mut args = json!({"sketch":sketch,"direction":direction,
         "operation":if p.raised{"join"}else{"cut"},"targets":[face.body]});
+    if let Some(to) = op.and_then(|op| op.cut_to).or(plan.cut_to) {
+        args["to"] = json!(to);
+        args["to_offset"] = json!(round_num(p.depth));
+        args["extend_to_face"] = json!(true);
+    } else {
+        args["distance"] = json!(round_num(distance));
+    }
     if let Some(off) = offset {
         args["start_offset"] = json!(round_num(off))
     }
@@ -165,7 +216,7 @@ pub fn execute(runtime: &mut dyn Runtime, entry: &str, raw: &str) -> Result<Stri
     let faces = prepare(&mut host, &p)?;
     let faces: Vec<_> = faces
         .into_iter()
-        .map(|data| FaceJobs::new(data, preview))
+        .map(|data| FaceJobs::new(data, preview, &p.grid))
         .collect();
     let mut fixed = faces.len() * usize::from(p.group) + 1; // One visibility update for all sketches.
     let mut need = 0;
@@ -186,8 +237,9 @@ pub fn execute(runtime: &mut dyn Runtime, entry: &str, raw: &str) -> Result<Stri
         let mut ids = vec![];
         let mut count = 0;
         let mut done = 0;
-        for Job { op, drawing } in jobs {
-            let this_fixed = 3 + usize::from(op.circular_pattern.is_some());
+        for job in jobs {
+            let this_fixed = job.fixed();
+            let Job { op, drawing } = job;
             let this_need = drawing.calls();
             let left = CALL_CAP.saturating_sub(host.calls);
             let available = left.saturating_sub(fixed);
@@ -220,7 +272,7 @@ pub fn execute(runtime: &mut dyn Runtime, entry: &str, raw: &str) -> Result<Stri
         }
         if p.group {
             if ids.len() >= 2 && host.calls < 253 {
-                host.send("timeline.group", &json!({"name":"S","features":ids}))?
+                host.send("timeline.group", &json!({"name":"P","features":ids}))?
             }
             fixed -= 1;
         }
@@ -254,7 +306,7 @@ pub fn execute(runtime: &mut dyn Runtime, entry: &str, raw: &str) -> Result<Stri
             "Insufficient host calls for the selected faces".into(),
         ));
     }
-    if host.calls < 254 {
+    if !sketches.is_empty() && host.calls < 254 {
         host.send(
             "browser.visibility",
             &json!({"items":sketches,"visible":false}),

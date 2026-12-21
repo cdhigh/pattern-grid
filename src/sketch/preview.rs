@@ -68,6 +68,7 @@ pub(super) fn plan(cells: Vec<CellCandidate>, tol: f64) -> Vec<Op> {
     let mut keys = BTreeMap::new();
     for mut cell in cells {
         cell.check_points = Vec::new();
+        cell.arc_outline = Vec::new();
         if cell.kind != CellKind::FreePoly {
             cell.vertices = Vec::new()
         }
@@ -183,12 +184,28 @@ struct Curves {
     curves: Option<Vec<Value>>,
 }
 #[derive(Deserialize)]
-struct Reply {
+pub(super) struct Reply {
     created: Option<Curves>,
     curves: Option<Vec<Value>>,
 }
 
-fn draw_cell(cell: &CellCandidate, host: &mut Host, need_curves: bool) -> Result<Vec<Value>> {
+impl Reply {
+    pub(super) fn into_curves(self, prefer_nested: bool) -> Vec<Value> {
+        let nested = self.created.unwrap_or_default().curves;
+        if prefer_nested {
+            nested.or(self.curves)
+        } else {
+            self.curves.or(nested)
+        }
+        .unwrap_or_default()
+    }
+}
+
+pub(super) fn draw_cell(
+    cell: &CellCandidate,
+    host: &mut Host,
+    need_curves: bool,
+) -> Result<Vec<Value>> {
     let center = round2(cell.center);
     let diameter = round_num(cell.diameter);
     let (cmd, args) = match cell.kind {
@@ -235,13 +252,7 @@ fn draw_cell(cell: &CellCandidate, host: &mut Host, need_curves: bool) -> Result
         return Ok(Vec::new());
     }
     let reply: Reply = host.run(cmd, &args)?;
-    let nested = reply.created.unwrap_or_default().curves;
-    Ok(if cell.kind == CellKind::Circle {
-        nested.or(reply.curves)
-    } else {
-        reply.curves.or(nested)
-    }
-    .unwrap_or_default())
+    Ok(reply.into_curves(cell.kind == CellKind::Circle))
 }
 
 #[cfg(test)]

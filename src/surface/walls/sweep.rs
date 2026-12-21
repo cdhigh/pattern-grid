@@ -582,6 +582,7 @@ fn patches(
                     }
                 }
                 cell.kind = CellKind::FreePoly;
+                cell.arc_outline.clear();
                 cell.sides = cell.vertices.len();
                 cell.angle_deg = 0.;
                 cell.check_points.clone_from(&cell.vertices);

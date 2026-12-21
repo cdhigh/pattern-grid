@@ -2,7 +2,7 @@
   "id": "pattern-grid",
   "name": "Pattern Grid",
   "version": "0.1.4",
-  "description": "Creates honeycomb, square, triangle, circle, polygon, slot, quatrefoil, Kumiko, ice ray, and Voronoi cell grids directly on cylindrical, circular arc, conical, spherical, lofted/spline, and flat faces.",
+  "description": "Creates honeycomb, square, triangle, circle, concentric circle, polygon, slot, quatrefoil, Kumiko, ice ray, and Voronoi cell grids directly on cylindrical, circular arc, conical, spherical, lofted/spline, and flat faces.",
   "capabilities": ["commands@0.2"],
   "runtime": {
     "module": "pattern-grid.wasm",
@@ -12,11 +12,13 @@
       "model.edges",
       "model.faces",
       "plugin.preview",
+      "sketch.arc.three_point",
       "sketch.circle.center",
       "sketch.create",
       "sketch.finish",
       "sketch.insert_dxf",
       "sketch.line",
+      "sketch.pattern.circular",
       "sketch.pattern.rectangular",
       "sketch.polygon.circumscribed",
       "sketch.slot.center_to_center",
@@ -35,7 +37,7 @@
         "input_schema": {
           "type": "object",
           "title": "Pattern Grid",
-          "description": "Preview may be sampled; OK for full grid.",
+          "description": "On spheres, Concentric previews up to two rings. Other patterns may show a sample. Run creates the full pattern.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-field-order": "declared",
           "required": ["faces"],
@@ -66,6 +68,7 @@
                 { "const": "square", "title": "Square" },
                 { "const": "triangle", "title": "Triangle" },
                 { "const": "circle", "title": "Circle" },
+                { "const": "concentric", "title": "Concentric" },
                 { "const": "polygon", "title": "Polygon" },
                 { "const": "slot", "title": "Slot" },
                 { "const": "quatrefoil", "title": "Quatrefoil" },
@@ -118,6 +121,35 @@
               "maximum": 1,
               "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
             },
+            "spokes": {
+              "type": "integer",
+              "title": "Spokes",
+              "description": "Number of straight supports extending outward from the center.",
+              "default": 8,
+              "minimum": 1,
+              "maximum": 32,
+              "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
+            },
+            "ring_spacing": {
+              "type": "number",
+              "title": "Ring spacing",
+              "description": "Radial pitch between rings. The clear gap is this spacing minus Web.",
+              "default": 6,
+              "minimum": 0.4,
+              "maximum": 500,
+              "unit": "mm",
+              "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
+            },
+            "hub_diameter": {
+              "type": "number",
+              "title": "Hub diameter",
+              "description": "Diameter of the solid center in Cut mode.",
+              "default": 6,
+              "minimum": 0,
+              "maximum": 500,
+              "unit": "mm",
+              "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
+            },
             "size": {
               "type": "number",
               "title": "Cell size",
@@ -125,12 +157,13 @@
               "default": 6,
               "minimum": 0.4,
               "maximum": 500,
-              "unit": "mm"
+              "unit": "mm",
+              "x-solidcraft-visible-when": { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "polygon", "slot", "quatrefoil", "kumiko", "ice_ray", "voronoi"] }
             },
             "web": {
               "type": "number",
               "title": "Web",
-              "description": "Wall width kept between neighbouring cells.",
+              "description": "Wall width kept between neighbouring cells. For concentric circles this sets the width of both rings and radial supports.",
               "default": 1.5,
               "minimum": 0.2,
               "maximum": 200,
@@ -174,7 +207,7 @@
             "angle": {
               "type": "number",
               "title": "Grid angle",
-              "description": "Rotation of the lattice (e.g. 30° for flat-top hex, 45° for diamond).",
+              "description": "Rotation of the lattice or the concentric radial supports.",
               "default": 0,
               "minimum": -360,
               "maximum": 360,
@@ -182,7 +215,7 @@
               "x-solidcraft-visible-when": {
                 "all": [
                   { "field": "advanced", "eq": true },
-                  { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "polygon", "slot", "quatrefoil", "kumiko", "ice_ray"] }
+                  { "field": "shape", "in": ["hexagon", "square", "triangle", "circle", "concentric", "polygon", "slot", "quatrefoil", "kumiko", "ice_ray"] }
                 ]
               }
             },
@@ -213,7 +246,7 @@
             },
             "group_timeline": {
               "type": "boolean",
-              "title": "Group as S",
+              "title": "Group as P",
               "default": true,
               "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
             }

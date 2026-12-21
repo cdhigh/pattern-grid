@@ -111,8 +111,15 @@ fn half_planes(
             py = y;
         }
     }
+    if spec.centered_kumiko() {
+        let d = bounds(poly);
+        reference = [(d.u_min + d.u_max) * 0.5, (d.v_min + d.v_max) * 0.5];
+    }
     let snap = spec.clip == CellClip::Snap
-        && !matches!(spec.shape, CellShape::Voronoi | CellShape::IceRay);
+        && !matches!(
+            spec.shape,
+            CellShape::Voronoi | CellShape::IceRay | CellShape::Concentric
+        );
     let mut planes = Vec::with_capacity(poly.len());
     for (a, b) in edges2(poly) {
         let [dx, dy] = sub2(b, a);
@@ -230,9 +237,15 @@ pub fn clip_cells_to_boundary(
         })
     };
 
-    let area_min = (PI * (spec.size * 0.5) * (spec.size * 0.5) * 0.05).max(0.1);
-    let edge_min = (spec.size * 0.08).clamp(0.05, 0.22);
-    let r_min = (spec.size * 0.06).clamp(0.12, 0.45);
+    let (area_min, edge_min, r_min) = if spec.shape == CellShape::Concentric {
+        (0.02, 0.01, 0.06)
+    } else {
+        (
+            (PI * (spec.size * 0.5) * (spec.size * 0.5) * 0.05).max(0.1),
+            (spec.size * 0.08).clamp(0.05, 0.22),
+            (spec.size * 0.06).clamp(0.12, 0.45),
+        )
+    };
     let mut crossing = Vec::new();
     let mut scratch = Vec::new();
     let mut out = Vec::with_capacity(candidates.len());
@@ -364,6 +377,7 @@ pub fn clip_cells_to_boundary(
         cell.outer_radius = radius_sq(&clipped, center).sqrt();
         cell.check_points.clone_from(&clipped);
         cell.vertices = clipped;
+        cell.arc_outline.clear();
         out.push(cell);
     }
     out

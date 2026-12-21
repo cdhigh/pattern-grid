@@ -75,6 +75,22 @@ impl Params {
         let slot_ratio = num("slot_ratio", 2.5, 1.2, 8.)?;
         let size = num("size", 6., 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
+        let mut grid = GridSpec::default();
+        if shape == CellShape::Concentric {
+            let spokes = num("spokes", grid.spokes as f64, 1., 32.)?;
+            if spokes.fract() != 0. {
+                return Err(invalid("spokes", "Radial supports must be a whole number."));
+            }
+            grid.spokes = spokes as usize;
+            grid.ring_spacing = num("ring_spacing", grid.ring_spacing, 0.4, 500.)?;
+            grid.hub_diameter = num("hub_diameter", grid.hub_diameter, 0., 500.)?;
+            if grid.ring_spacing - web < 0.2 - 1e-9 {
+                return Err(invalid(
+                    "ring_spacing",
+                    "Ring spacing must exceed Web by at least 0.2 mm.",
+                ));
+            }
+        }
         let depth = num("depth", 2., 0.05, 500.)?;
         let margin = num("margin", 1.5, 0., 200.)?;
         let angle_deg = num("angle", 0., -360., 360.)?;
@@ -99,7 +115,11 @@ impl Params {
         let grid = GridSpec {
             shape,
             clip,
-            size,
+            size: if shape == CellShape::Concentric {
+                grid.ring_spacing - web
+            } else {
+                size
+            },
             web,
             angle_deg,
             dot_grid,
@@ -107,9 +127,8 @@ impl Params {
             slot_ratio,
             seed,
             irregularity,
-            wrap_width: None,
             seamless_wrap: v["seamless_wrap"] != false,
-            center_origin: false,
+            ..grid
         };
         Ok(Self {
             faces,

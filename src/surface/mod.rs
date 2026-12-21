@@ -42,6 +42,8 @@ pub struct RingOp {
     pub plane: Plane,
     pub cells: Vec<CellCandidate>,
     pub cut_distance: f64,
+    pub cut_to: Option<Vec3>,
+    pub toward_face_outward: bool,
     pub raised_start_offset: f64,
     pub raised_distance: f64,
     pub uniform_tol: f64,
@@ -53,6 +55,8 @@ impl Default for RingOp {
             plane: Plane::default(),
             cells: vec![],
             cut_distance: 0.,
+            cut_to: None,
+            toward_face_outward: false,
             raised_start_offset: 0.,
             raised_distance: 0.,
             uniform_tol: 1e-3,
@@ -83,7 +87,9 @@ pub struct Plan {
     pub surface_relief: f64,
     pub cells: Vec<CellCandidate>,
     pub ops: Option<Vec<RingOp>>,
+    pub cut_to: Option<Vec3>,
     pub face_pick_point: Vec3,
+    pub sphere_preview: Option<SphereInfo>,
 }
 impl Default for Plan {
     fn default() -> Self {
@@ -98,7 +104,9 @@ impl Default for Plan {
             surface_relief: 0.,
             cells: vec![],
             ops: None,
+            cut_to: None,
             face_pick_point: [0.; 3],
+            sphere_preview: None,
         }
     }
 }
@@ -226,6 +234,15 @@ pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
             .as_ref()
             .map_or(plan.cells.is_empty(), Vec::is_empty)
         {
+            if params.grid.shape == CellShape::Concentric {
+                return Err(invalid(
+                    "ring_spacing",
+                    format!(
+                        "No concentric cells fit on face \"{}\". Reduce ring spacing, hub diameter, Web, or margin.",
+                        face.name
+                    ),
+                ));
+            }
             return Err(invalid(
                 "size",
                 format!(

@@ -29,7 +29,7 @@ pub(super) fn sag(r: f64, w: f64) -> f64 {
 pub(super) fn procedural(s: &GridSpec) -> bool {
     matches!(
         s.shape,
-        CellShape::Kumiko | CellShape::Voronoi | CellShape::IceRay
+        CellShape::Kumiko | CellShape::Voronoi | CellShape::IceRay | CellShape::Concentric
     )
 }
 pub(super) fn scaled_cell(s: &GridSpec, scale: f64) -> CellCandidate {

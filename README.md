@@ -1,20 +1,40 @@
 # Pattern Grid
 
-SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0.2.0`。支持六边形、方形、三角形、圆形、正多边形、槽孔、四叶形、组子、冰裂纹和 Voronoi。图案可用于切除或凸起，支持多选面、贴合或直投、整体保留或边缘裁剪。
+SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0.2.0`。支持六边形、方形、三角形、圆形、同心圆、正多边形、槽孔、四叶形、组子、冰裂纹和 Voronoi。图案可用于切除或凸起，支持多选面、贴合或直投、整体保留或边缘裁剪。
+
+## 同心圆
+
+在 **Cell shape** 中选择 **Concentric**。图案以草图范围的中心为圆心，根据可用空间自动排入整圈开口。选择 **Cut** 并将深度设为略大于板厚，即可切出带辐条的圆形格栅。
+
+- **Spokes** 是从中心向外的直线支撑数量，可选 1–32 根，默认 8 根。
+- **Ring spacing** 是相邻圈之间的径向节距，默认 6 mm。开口径向宽度为节距减去 **Web**，至少为 0.2 mm。
+- **Hub diameter** 是切除后中心保留的实心直径，默认 4 mm。支撑在中心交汇时也会保留材料。
+- **Web** 同时设置圆环和直线支撑的宽度，**Margin** 控制距选面边缘的留量。打开 **Advanced** 后可用 **Grid angle** 旋转辐条。
+
+在球面切除同心圆、组子、冰裂纹或 Voronoi 时，**Depth** 是沿球面法线测量的深度，凹槽底面跟随偏移后的球面。凸球面的切除深度须小于球半径，可用的开口范围由偏移球面决定。同心圆在最靠近选面点的球面区域预览前两圈可用开口。组子、冰裂纹和 Voronoi 在该区域预览最多 4 个单元。点击 **Run** 生成完整的实体切除或凸起。
+
+在完整球面上使用 **Conformal wrap** 时，同心圆沿三个轴的正负方向排成六组。Voronoi 使用整球共用的种子，冰裂纹在同一张球面网格上分裂出 T 形接点，组子沿闭合的三角网生成。相邻区域共用骨架，开口可以跨过投影分区的边界。向球心加工时，插件会在开口可能侵入相邻区域的地方收窄轮廓，以保留深处的肋条。**Max cells** 达到上限时会降低整球密度，保留连续的分布。
+
+在平面上，**Kumiko** 按选面外轮廓的范围居中，边缘吸附也以该中心为基准。图案方向与矩形边缘对齐时，左右和上下分别对称。
 
 ## 构建和发布
 
-使用带有 Cargo 的稳定版 Rust，首次构建前安装 Wasm 目标。仓库的 `Cargo.lock` 固定了依赖版本。
+Windows 下双击仓库根目录的 `build.cmd` 即可构建并生成 `pattern-grid.zip`。脚本会在构建结束后保留窗口，便于查看结果。命令行执行时可跳过暂停。
+
+```powershell
+.\build.cmd --no-pause
+```
+
+脚本使用 PATH 中的 Cargo，并在有 rustup 时准备 `wasm32-unknown-unknown` 目标。构建成功后，脚本用 Windows 自带的 `tar.exe` 在项目根目录生成 `pattern-grid.zip`。以下命令可以手动构建插件文件。仓库的 `Cargo.lock` 固定了依赖版本。
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo run --locked -p xtask
+cargo run --release --locked -p xtask
 ```
 
-`xtask` 构建优化版核心模块，按 `wit/command.wit` 封装并校验 WebAssembly 组件，再更新根目录的 `pattern-grid.wasm`。安装时选择 `target/pattern-grid` 文件夹，保留下列结构。
+`xtask` 和插件 WASM 都使用 `release` 配置构建。`xtask` 按 `wit/command.wit` 将优化后的核心模块封装为 WebAssembly 组件并校验，再更新根目录的 `pattern-grid.wasm` 和 `target/pattern-grid` 下的插件文件。在 SolidCraft 中可选择根目录的 `pattern-grid.zip` 安装。ZIP 内部结构如下。
 
 ```text
-pattern-grid/
 ├── pattern-grid.wasm
 ├── plugin.json
 └── icons/
@@ -37,7 +57,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 ./tests/solidcraft.ps1 -Cli "C:\path\to\solidcraft-cli.exe"
 ```
 
-脚本在 `target/smoke` 中建立独立的临时插件目录和测试实体，通过 `plugin test` 在真实宿主上运行十种平面图案、圆柱包覆和双面直投凸起。基准文件 `tests/reference.json` 来自原 TypeScript 组件，比较单元数、处理面数、实体数、体积、面数和边数。切换几何内核版本时，拓扑划分可能发生变化，更新基准前应检查模型。
+脚本在 `target/smoke` 中建立独立的临时插件目录和测试实体，通过 `plugin test` 在真实宿主上运行十一种平面图案、圆柱包覆、球面同心圆切深和双面直投凸起。基准文件 `tests/reference.json` 记录 TypeScript 迁移测试和 Kumiko 居中布局的结果，比较单元数、处理面数、实体数、体积、面数和边数。同心圆贯穿测试单独检查开口数量、体积和面数，球面切深测试检查凹槽底面的半径。切换几何内核版本时，拓扑划分可能发生变化，更新基准前应检查模型。
 
 ### 自由曲面和高密度对照
 

@@ -27,3 +27,5 @@ node_modules/
 dist/
 __pycache__/
 old_ts/
+*.zip
+*.wasm

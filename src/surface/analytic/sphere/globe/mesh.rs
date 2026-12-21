@@ -1,0 +1,361 @@
+use super::*;
+
+struct Chart(Basis);
+
+impl Chart {
+    fn new(center: Vec3) -> Self {
+        Self(ortho_basis(center))
+    }
+
+    fn project(&self, p: Vec3) -> Vec2 {
+        let Basis { x, y, z } = self.0;
+        let height = dot3(p, z);
+        [dot3(p, x) / height, dot3(p, y) / height]
+    }
+
+    fn lift(&self, [u, v]: Vec2) -> Vec3 {
+        let Basis { x, y, z } = self.0;
+        norm3(add3(z, add3(scale3(x, u), scale3(y, v)))).unwrap()
+    }
+}
+
+pub(super) fn network(r: f64, spec: &GridSpec, cap: usize) -> Result<Vec<Polygon>> {
+    let pitch = (spec.size + spec.web)
+        * if spec.shape == CellShape::IceRay {
+            1.08
+        } else {
+            1.
+        };
+    let (min, area_per_cell) = if spec.shape == CellShape::Kumiko {
+        (12, 3_f64.sqrt() * 0.25)
+    } else {
+        (6, 3_f64.sqrt() * 0.5)
+    };
+    let nominal = (4. * PI / area_per_cell * (r / pitch).powi(2)).round() as usize;
+    if cap < min {
+        return Err(invalid(
+            "max_cells",
+            format!("This spherical pattern needs at least {min} cells."),
+        ));
+    }
+    let count = nominal.clamp(min, cap);
+    let angle = spec.angle_deg.to_radians();
+    let mut random = mulberry32(spec.seed);
+    let cells = match spec.shape {
+        CellShape::Voronoi => voronoi(count, angle, 0.42 * spec.irregularity, &mut random),
+        CellShape::IceRay => {
+            let cells = voronoi(
+                (count / 6).max(6),
+                angle,
+                0.30 * spec.irregularity,
+                &mut random,
+            );
+            split_cells(
+                cells,
+                count,
+                0.5 * spec.web / r,
+                spec.irregularity,
+                &mut random,
+            )
+        }
+        CellShape::Kumiko => kumiko(count, cap, angle),
+        _ => unreachable!(),
+    };
+    Ok(cells)
+}
+
+fn voronoi(
+    count: usize,
+    angle: f64,
+    jitter: f64,
+    random: &mut impl FnMut() -> f64,
+) -> Vec<Polygon> {
+    let phase = angle + TAU * random();
+    let spacing = (4. * PI / count as f64).sqrt();
+    let jitter = if count < 12 { jitter.min(0.24) } else { jitter };
+    let sites: Vec<_> = (0..count)
+        .map(|i| {
+            let z = 1. - 2. * (i as f64 + 0.5) / count as f64;
+            let (sin, cos) = (phase + i as f64 * PI * (3. - 5_f64.sqrt())).sin_cos();
+            let xy = (1. - z * z).sqrt();
+            let chart = Chart::new([cos * xy, sin * xy, z]);
+            let (dy, dx) = (TAU * random()).sin_cos();
+            let offset = spacing * jitter * random().sqrt();
+            chart.lift([dx * offset, dy * offset])
+        })
+        .collect();
+    sites
+        .iter()
+        .map(|&site| {
+            let chart = Chart::new(site);
+            // Great-circle bisectors become straight half-planes in this chart.
+            // Every site participates, including neighbors across any modeling seam.
+            let bound = 8.;
+            let mut poly = vec![
+                [-bound, -bound],
+                [bound, -bound],
+                [bound, bound],
+                [-bound, bound],
+            ];
+            let mut scratch = vec![];
+            for &other in &sites {
+                let d = sub3(other, site);
+                clip_in_place(
+                    &mut poly,
+                    &mut scratch,
+                    [dot3(d, chart.0.x), dot3(d, chart.0.y)],
+                    -dot3(d, site),
+                );
+            }
+            poly.into_iter().map(|p| chart.lift(p)).collect()
+        })
+        .collect()
+}
+
+fn inset_in_chart(poly: &[Vec2], half_web: f64) -> Vec<Vec2> {
+    let mut result = poly.to_vec();
+    let mut scratch = vec![];
+    for (a, b) in edges2(poly) {
+        let [dx, dy] = sub2(b, a);
+        let length = dx.hypot(dy);
+        if length <= 1e-8 {
+            continue;
+        }
+        let dir = [dy / length, -dx / length];
+        let mid = add2(a, b).map(|k| k * 0.5);
+        let rhs = dot2(a, dir);
+        // Scale the local offset to match spherical distance at the edge midpoint.
+        let scale = ((1. + dot2(mid, mid)) * (1. + rhs * rhs)).sqrt();
+        clip_in_place(&mut result, &mut scratch, dir, rhs - half_web * scale);
+    }
+    result
+}
+
+pub(super) fn inset(poly: &[Vec3], half_web: f64) -> Option<Polygon> {
+    let chart = Chart::new(normal(poly));
+    let points: Vec<_> = poly.iter().map(|&q| chart.project(q)).collect();
+    let mut result = inset_in_chart(&points, half_web);
+    // Drop microscopic edges left when an offset passes through a vertex.
+    let min_edge = half_web * 0.06;
+    for i in (0..result.len()).rev() {
+        if result.len() < 3 {
+            return None;
+        }
+        if len2(sub2(result[i], result[(i + 1) % result.len()])) < min_edge {
+            result.remove(i);
+        }
+    }
+    (poly_area2(&result) > half_web * half_web * 0.1)
+        .then(|| result.into_iter().map(|q| chart.lift(q)).collect())
+}
+
+fn solid_angle(poly: &[Vec3]) -> f64 {
+    poly[1..]
+        .windows(2)
+        .map(|e| {
+            let a = poly[0];
+            let (b, c) = (e[0], e[1]);
+            2. * dot3(a, cross3(b, c)).atan2(1. + dot3(a, b) + dot3(b, c) + dot3(c, a))
+        })
+        .sum()
+}
+
+// A split is a single great-circle segment. It terminates at the existing
+// edges of its parent, which remain the through-lines of the two T-junctions.
+fn split(
+    poly: &[Vec3],
+    half_web: f64,
+    irregularity: f64,
+    random: &mut impl FnMut() -> f64,
+) -> Option<[Polygon; 2]> {
+    let chart = Chart::new(normal(poly));
+    let points: Vec<_> = poly.iter().map(|&q| chart.project(q)).collect();
+    let axis = points
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &p)| points[i + 1..].iter().map(move |&q| sub2(q, p)))
+        .max_by(|a, b| dot2(*a, *a).total_cmp(&dot2(*b, *b)))?;
+    let axis = axis.map(|x| x / len2(axis));
+    let area = poly_area2(&points);
+    let swing = (random() - 0.5) * irregularity;
+    let offset = (random() - 0.5) * irregularity;
+    for (turn, shift) in [
+        (0.9 * swing, 0.28 * offset),
+        (-0.6 * swing, -0.18 * offset),
+        (0.22, 0.),
+        (-0.22, 0.),
+        (0., 0.),
+    ] {
+        let dir = rot2(axis, turn);
+        let (lo, hi) = points
+            .iter()
+            .map(|&q| dot2(dir, q))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+        let rhs = lo + (hi - lo) * (0.5 + shift);
+        let mut scratch = vec![];
+        let kids = [1., -1.].map(|sign| {
+            let mut child = points.clone();
+            clip_in_place(&mut child, &mut scratch, dir.map(|x| x * sign), rhs * sign);
+            child
+        });
+        if kids.iter().all(|kid| {
+            poly_area2(kid) > area * 0.22
+                && edges2(kid).all(|(a, b)| len2(sub2(b, a)) > half_web * 0.8)
+                && poly_area2(&inset_in_chart(kid, half_web)) > area * 0.045
+        }) {
+            return Some(kids.map(|kid| kid.into_iter().map(|q| chart.lift(q)).collect()));
+        }
+    }
+    None
+}
+
+fn split_cells(
+    mut cells: Vec<Polygon>,
+    count: usize,
+    web: f64,
+    irregularity: f64,
+    random: &mut impl FnMut() -> f64,
+) -> Vec<Polygon> {
+    let mut area: Vec<_> = cells.iter().map(|q| solid_angle(q)).collect();
+    while cells.len() < count {
+        let (index, largest) = area
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        if *largest == 0. {
+            break;
+        }
+        if let Some([a, b]) = split(&cells[index], web, irregularity, random) {
+            area[index] = solid_angle(&a);
+            cells[index] = a;
+            area.push(solid_angle(&b));
+            cells.push(b);
+        } else {
+            area[index] = 0.;
+        }
+    }
+    cells
+}
+
+fn kumiko(target: usize, cap: usize, angle: f64) -> Vec<Polygon> {
+    // All faces share the same subdivision along their edges. A radial spoke
+    // goes from each triangle vertex to its center, as in the planar motif.
+    let points = if target < 18 || cap < 24 {
+        vec![[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]]
+    } else if target < 46 || cap < 60 {
+        directions().take(6).collect()
+    } else {
+        let phi = (1. + 5_f64.sqrt()) * 0.5;
+        [-1., 1.]
+            .into_iter()
+            .flat_map(|a| {
+                [-phi, phi]
+                    .into_iter()
+                    .flat_map(move |b| [[0., a, b], [b, 0., a], [a, b, 0.]])
+            })
+            .collect()
+    };
+    let (s, c) = angle.sin_cos();
+    let points: Vec<_> = points
+        .into_iter()
+        .map(|[x, y, z]| norm3([c * x - s * y, s * x + c * y, z]).unwrap())
+        .collect();
+    let base = 6 * points.len() - 12;
+    let n = ((target as f64 / base as f64).sqrt().round() as usize)
+        .min(((cap / base) as f64).sqrt() as usize)
+        .max(1);
+    let edge = points[1..]
+        .iter()
+        .map(|&v| dist3(v, points[0]))
+        .fold(2., f64::min);
+    let touches = |a, b| (dist3(a, b) - edge).abs() < 1e-8;
+    let mut openings = Vec::with_capacity(base * n * n);
+    for (i, &a) in points.iter().enumerate() {
+        for (j, &b) in points
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .filter(|&(_, &v)| touches(a, v))
+        {
+            for &c in points[j + 1..]
+                .iter()
+                .filter(|&&v| touches(a, v) && touches(b, v))
+            {
+                let (b, c) = if dot3(a, cross3(b, c)) > 0. {
+                    (b, c)
+                } else {
+                    (c, b)
+                };
+                let vertex = |u, v| {
+                    norm3(add3(
+                        add3(scale3(a, (n - u - v) as f64), scale3(b, u as f64)),
+                        scale3(c, v as f64),
+                    ))
+                    .unwrap()
+                };
+                let mut motif = |triangle: [Vec3; 3]| {
+                    let center = normal(&triangle);
+                    openings
+                        .extend((0..3).map(|k| vec![triangle[k], triangle[(k + 1) % 3], center]));
+                };
+                for u in 0..n {
+                    for v in 0..n - u {
+                        motif([vertex(u, v), vertex(u + 1, v), vertex(u, v + 1)]);
+                        if u + v + 1 < n {
+                            motif([vertex(u + 1, v), vertex(u + 1, v + 1), vertex(u, v + 1)]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    openings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn networks_close_at_every_shared_edge_including_ice_ray_t_junctions() {
+        for shape in [CellShape::Voronoi, CellShape::IceRay, CellShape::Kumiko] {
+            let min = if shape == CellShape::Kumiko { 12 } else { 6 };
+            for cap in [min, 12, 24, 60, 1000] {
+                for seed in [-27, 0, 82] {
+                    let spec = GridSpec {
+                        shape,
+                        seed,
+                        irregularity: 1.,
+                        angle_deg: 17.,
+                        ..GridSpec::default()
+                    };
+                    let cells = network(24., &spec, cap).unwrap();
+                    assert!((6..=cap).contains(&cells.len()), "{shape:?} {cap}");
+                    assert!(
+                        (cells.iter().map(|p| solid_angle(p)).sum::<f64>() - 4. * PI).abs() < 1e-8
+                    );
+                    let mut ends = BTreeMap::<_, i32>::new();
+                    let mut segments = BTreeMap::<_, usize>::new();
+                    let key = |p: Vec3| p.map(|x| (x * 1e7).round() as i64);
+                    for poly in &cells {
+                        assert!(solid_angle(poly) > 0.);
+                        for (&a, &b) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+                            let plane = key(norm3(cross3(a, b)).unwrap());
+                            let plane = plane.max(plane.map(|v| -v));
+                            *segments.entry(plane).or_default() += 1;
+                            *ends.entry((plane, key(a))).or_default() += 1;
+                            *ends.entry((plane, key(b))).or_default() -= 1;
+                        }
+                    }
+                    assert!(ends.values().all(|&n| n == 0), "{shape:?} {cap} {seed}");
+                    if shape == CellShape::IceRay && cap >= 12 {
+                        assert!(segments.values().any(|&count| count > 2), "{cap} {seed}");
+                    }
+                }
+            }
+        }
+    }
+}

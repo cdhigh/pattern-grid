@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
 mod clip;
+mod concentric;
 mod procedural;
 pub use clip::clip_cells_to_boundary;
 
@@ -15,6 +16,7 @@ pub enum CellShape {
     Square,
     Triangle,
     Circle,
+    Concentric,
     Polygon,
     Slot,
     Quatrefoil,
@@ -48,6 +50,9 @@ pub struct GridSpec {
     pub dot_grid: DotGrid,
     pub sides: usize,
     pub slot_ratio: f64,
+    pub spokes: usize,
+    pub ring_spacing: f64,
+    pub hub_diameter: f64,
     pub seed: i32,
     pub irregularity: f64,
     pub wrap_width: Option<f64>,
@@ -65,12 +70,21 @@ impl Default for GridSpec {
             dot_grid: DotGrid::Hexagonal,
             sides: 8,
             slot_ratio: 2.5,
+            spokes: 8,
+            ring_spacing: 6.,
+            hub_diameter: 4.,
             seed: 0,
             irregularity: 0.7,
             wrap_width: None,
             seamless_wrap: true,
             center_origin: false,
         }
+    }
+}
+
+impl GridSpec {
+    fn centered_kumiko(&self) -> bool {
+        self.center_origin && self.shape == CellShape::Kumiko && self.wrap_width.is_none()
     }
 }
 
@@ -101,6 +115,8 @@ pub struct CellCandidate {
     pub angle_deg: f64,
     pub slot_half_len: f64,
     pub vertices: Vec<Vec2>,
+    /// Exact DXF vertices with a bulge for the edge starting at each vertex.
+    pub arc_outline: Vec<(Vec2, f64)>,
     pub check_points: Vec<Vec2>,
     pub outer_radius: f64,
     pub lattice: Option<Lattice>,
@@ -405,6 +421,7 @@ impl Template {
             outer_radius: cell.outer_radius,
             check_points,
             vertices,
+            arc_outline: vec![],
             lattice: Some(lattice),
         }
     }
@@ -453,6 +470,7 @@ fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
 pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
     use CellShape::*;
     match spec.shape {
+        Concentric => return concentric::generate(domain, spec, margin),
         Voronoi => return procedural::voronoi(domain, spec, margin),
         IceRay => return procedural::ice_ray(domain, spec, margin),
         _ => {}
@@ -513,6 +531,11 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     } else {
         (grid.size + grid.web) * 0.5
     };
+    if spec.centered_kumiko() {
+        // Opposite rows exchange up and down triangles. Place their shared
+        // horizontal symmetry line through the face center.
+        phase_y = (pitch_y - r_eff) * 0.5;
+    }
     let up = templates(&grid, r_eff, false);
     if up.is_empty() {
         return vec![];
@@ -712,6 +735,59 @@ mod tests {
             assert!(xs[0] >= -31. && xs[7] < 31.);
             for pair in xs.windows(2) {
                 assert!((pair[1] - pair[0] - 7.75).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn planar_kumiko_is_centered_through_clipping_and_rotation() {
+        let outer = [[4., 6.], [29., 6.], [29., 63.], [4., 63.]];
+        let domain = bounds(&outer);
+        let [u, v] = [domain.u_min + domain.u_max, domain.v_min + domain.v_max];
+        for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+            for angle_deg in [0., 17., 90.] {
+                let spec = GridSpec {
+                    shape: CellShape::Kumiko,
+                    center_origin: true,
+                    clip,
+                    angle_deg,
+                    ..Default::default()
+                };
+                let cells = clip_cells_to_boundary(
+                    generate_cells(domain, &spec, 1.5),
+                    &outer,
+                    &[],
+                    &spec,
+                    1.5,
+                    false,
+                );
+                assert!(cells.len() > 20);
+                let axes = [(true, true), (true, false), (false, true)];
+                let count = if angle_deg == 17. { 1 } else { axes.len() };
+                for &(horizontal, vertical) in &axes[..count] {
+                    let reflected = |[x, y]: Vec2| {
+                        [
+                            if horizontal { u - x } else { x },
+                            if vertical { v - y } else { y },
+                        ]
+                    };
+                    for cell in &cells {
+                        assert!(
+                            cells.iter().any(|other| {
+                                dist_sq2(other.center, reflected(cell.center)) < 1e-10
+                                    && cell.vertices.len() == other.vertices.len()
+                                    && cell.vertices.iter().all(|&p| {
+                                        other
+                                            .vertices
+                                            .iter()
+                                            .any(|&q| dist_sq2(q, reflected(p)) < 1e-10)
+                                    })
+                            }),
+                            "{clip:?}, {angle_deg}°, center {:?}",
+                            cell.center
+                        );
+                    }
+                }
             }
         }
     }

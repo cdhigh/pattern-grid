@@ -4,6 +4,7 @@ use crate::{
     cells::CellCandidate,
     host::{Host, Result},
 };
+mod concentric_preview;
 mod dxf;
 mod preview;
 
@@ -14,6 +15,15 @@ pub struct Drawing {
 enum Data {
     Dxf(Vec<dxf::Chunk>),
     Preview(Vec<preview::Op>),
+    ConcentricPreview(Vec<concentric_preview::Band>),
+}
+
+pub fn plan_concentric_preview(cells: &[CellCandidate], spokes: usize) -> Drawing {
+    let bands = concentric_preview::plan(cells, spokes);
+    Drawing {
+        calls: bands.iter().map(concentric_preview::Band::calls).sum(),
+        data: Data::ConcentricPreview(bands),
+    }
 }
 
 pub fn plan(cells: Vec<CellCandidate>, uniform_tol: f64, preview: bool) -> Drawing {
@@ -49,6 +59,7 @@ impl Drawing {
                 Ok(drawn)
             }
             Data::Preview(ops) => preview::emit(host, ops, self.calls, budget),
+            Data::ConcentricPreview(bands) => concentric_preview::emit(host, bands, budget),
         }
     }
 }
