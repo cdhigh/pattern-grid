@@ -388,13 +388,36 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
         }
         let width = |v| (radius(v) * half.sin() - inset).max(0.25);
         let (wt, wb) = (width(top), width(bot));
-        let poly = [[-wt, top], [wt, top], [wb, bot], [-wb, bot]];
-        let d = Domain2D {
-            u_min: -wb,
-            u_max: wb,
-            v_min: top,
-            v_max: bot,
+        let mut poly = vec![[-wt, top], [wt, top], [wb, bot], [-wb, bot]];
+        let r_bot = radius(bot);
+        let bot_at = |u: f64| {
+            let sag_u = r_bot
+                - (r_bot * r_bot - (r_bot * r_bot * 0.99).min(u * u))
+                    .max(0.)
+                    .sqrt();
+            bot - sag_u * sin
         };
+        const ARC_STEPS: usize = 8;
+        let mut scratch = Vec::with_capacity(12);
+        let mut prev = [-wb, bot_at(-wb)];
+        for k in 1..=ARC_STEPS {
+            let u = -wb + 2. * wb * k as f64 / ARC_STEPS as f64;
+            let next = [u, bot_at(u)];
+            let [dx, dy] = sub2(next, prev);
+            let len = len2([dx, dy]);
+            if len > 1e-9 {
+                let normal = [-dy / len, dx / len];
+                clip_in_place(&mut poly, &mut scratch, normal, dot2(prev, normal));
+            }
+            prev = next;
+        }
+        if poly.len() < 3 {
+            return Ok(plan);
+        }
+        let d = crate::cells::bounds(&poly);
+        if d.v_max - d.v_min < spec.size * 0.35 {
+            return Ok(plan);
+        }
         let mut cells = clip_cells_to_boundary(
             generate_cells(d, &spec, 0.),
             &poly,

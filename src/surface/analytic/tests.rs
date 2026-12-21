@@ -284,9 +284,107 @@ fn cone_reference_plans() {
         json!({"shape":"kumiko"}),
         &[192],
         5.470444023,
-        80.292292305,
+        80.582444993,
         &[20.784610000, 0., 32.],
     );
+}
+
+#[test]
+fn procedural_cone_respects_bottom_margin_across_sector() {
+    let apex = [0., 0., 50.];
+    let axis = [0., 0., -1.];
+    let alpha = 45_f64.to_radians();
+    let cos = alpha.cos();
+    let face = ModelFace {
+        name: "wall".into(),
+        surface_type: "cone".into(),
+        point: [25., 0., 25.],
+        cone: Some(ConeInfo {
+            apex,
+            axis,
+            half_angle_deg: 45.,
+        }),
+        ..Default::default()
+    };
+    let edges = vec![ModelEdge {
+        name: "wall|base".into(),
+        start: [50., 0., 0.],
+        mid: [-50., 0., 0.],
+        end: [50., 0., 0.],
+        length: TAU * 50.,
+    }];
+    let input = FaceInput {
+        body: "full",
+        face: &face,
+        pick_point: face.point,
+        edges: &edges,
+        all_faces: &[],
+        all_edges: &edges,
+    };
+    for (shape, mode) in [
+        ("voronoi", "cut"),
+        ("voronoi", "raised"),
+        ("kumiko", "cut"),
+        ("ice_ray", "cut"),
+        ("concentric", "cut"),
+    ] {
+        let p = Params::parse(
+            &json!({"faces":[{"body":"full","name":"wall"}],"shape":shape,"mode":mode}).to_string(),
+        )
+        .unwrap();
+        let mut runtime = Classifier;
+        let mut host = Host::new(&mut runtime);
+        let mut ctx = Context {
+            host: &mut host,
+            slices: vec![],
+        };
+        let plan = cone(&mut ctx, &input, &p).unwrap();
+        let ops = plan.ops.unwrap();
+        assert_eq!(ops.len(), 1, "{shape}");
+        let op = &ops[0];
+        assert!(!op.cells.is_empty(), "{shape}");
+        let n = norm3(cross3(op.plane.x_dir, op.plane.y_dir)).unwrap();
+        let ray = scale3(n, -1.);
+        let da = dot3(ray, axis);
+        let cos2 = cos * cos;
+        let a = da * da - cos2;
+        let max_z = 50. - p.margin * cos;
+        for cell in &op.cells {
+            let pts = if cell.vertices.len() >= 3 {
+                &cell.vertices
+            } else {
+                &cell.check_points
+            };
+            for &[u, v] in pts {
+                let start = add3(
+                    add3(op.plane.origin, scale3(op.plane.x_dir, u)),
+                    scale3(op.plane.y_dir, v),
+                );
+                let w = sub3(start, apex);
+                let wa = dot3(w, axis);
+                let b = 2. * (da * wa - dot3(ray, w) * cos2);
+                let c = wa * wa - dot3(w, w) * cos2;
+                let t = if a.abs() < 1e-10 {
+                    -c / b
+                } else {
+                    let disc = (b * b - 4. * a * c).max(0.).sqrt();
+                    let t1 = (-b - disc) / (2. * a);
+                    let t2 = (-b + disc) / (2. * a);
+                    [t1.min(t2), t1.max(t2)]
+                        .into_iter()
+                        .find(|&t| t > 0. && wa + t * da > 0.)
+                        .unwrap()
+                };
+                let z = wa + t * da;
+                let slant_margin = (50. - z) / cos;
+                assert!(
+                    z <= max_z + 1e-2,
+                    "{shape}: vertex ({u:.3}, {v:.3}) lands at z={z:.3} (slant margin {slant_margin:.3}mm < {}mm)",
+                    p.margin
+                );
+            }
+        }
+    }
 }
 #[test]
 fn sphere_reference_plans() {

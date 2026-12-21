@@ -619,9 +619,18 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
             let mut emit = |templates: &[Template], x: f64, y: f64| {
                 let center = add2(origin, rotate(x, y));
                 for t in templates {
-                    if fits(add2(center, t.cell.center), t.cell.outer_radius) {
+                    let mut place_origin = center;
+                    if seamless {
+                        while place_origin[0] + t.cell.center[0] < -wrap_width * 0.5 - 1e-6 {
+                            place_origin[0] += wrap_width;
+                        }
+                        while place_origin[0] + t.cell.center[0] >= wrap_width * 0.5 - 1e-6 {
+                            place_origin[0] -= wrap_width;
+                        }
+                    }
+                    if fits(add2(place_origin, t.cell.center), t.cell.outer_radius) {
                         cells.push(t.place(
-                            center,
+                            place_origin,
                             Lattice {
                                 group_key: t.keys[parity].clone(),
                                 row: lattice_row,
@@ -636,7 +645,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
             emit(&up, lx, ly);
             if paired {
                 let mut x = lx + pitch_x / 2.;
-                if seamless && x >= wrap_width / 2. {
+                if seamless && x >= wrap_width / 2. - 1e-5 {
                     x -= wrap_width;
                 }
                 emit(&down, x, ly + r_eff);
@@ -735,6 +744,68 @@ mod tests {
             assert!(xs[0] >= -31. && xs[7] < 31.);
             for pair in xs.windows(2) {
                 assert!((pair[1] - pair[0] - 7.75).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn seamless_cylinder_100x50_preserves_full_rotational_symmetry() {
+        use CellShape::*;
+        let w = TAU * 50.;
+        let d = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 50.,
+        };
+        let rect = [[d.u_min, d.v_min], [d.u_max, d.v_min], [d.u_max, d.v_max], [d.u_min, d.v_max]];
+        for shape in [Kumiko, Triangle, Hexagon, Square, Circle, Polygon, Slot, Quatrefoil] {
+            for angle_deg in [0., 180.] {
+                let spec = GridSpec {
+                    shape,
+                    angle_deg,
+                    wrap_width: Some(w),
+                    ..Default::default()
+                };
+                let nominal = lattice_pitch(&spec);
+                let cols = (w / nominal.pitch_x).round().max(3.) as usize;
+                let step = w / cols as f64;
+                let cells = clip_cells_to_boundary(
+                    generate_cells(d, &spec, 1.5),
+                    &rect,
+                    &[],
+                    &spec,
+                    1.5,
+                    true,
+                );
+                assert!(!cells.is_empty(), "{shape:?} {angle_deg}°");
+                assert_eq!(
+                    cells.len() % cols,
+                    0,
+                    "{shape:?} {angle_deg}°: {} cells not divisible by {cols} columns",
+                    cells.len()
+                );
+                for cell in &cells {
+                    assert!(
+                        cell.center[0] >= -w * 0.5 - 1e-6 && cell.center[0] < w * 0.5 - 1e-6,
+                        "{shape:?} {angle_deg}°: center out of wrap domain {:?}",
+                        cell.center
+                    );
+                    let mut target_x = cell.center[0] + step;
+                    if target_x >= w * 0.5 - 1e-6 {
+                        target_x -= w;
+                    }
+                    assert!(
+                        cells.iter().any(|other| {
+                            (other.center[0] - target_x).abs() < 1e-6
+                                && (other.center[1] - cell.center[1]).abs() < 1e-6
+                                && other.vertices.len() == cell.vertices.len()
+                        }),
+                        "{shape:?} {angle_deg}°: missing periodic neighbor for {:?} at ({target_x}, {})",
+                        cell.center,
+                        cell.center[1]
+                    );
+                }
             }
         }
     }
