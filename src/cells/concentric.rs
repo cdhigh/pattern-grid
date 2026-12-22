@@ -40,7 +40,7 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
             let mut vertices = Vec::new();
             let mut arc_outline = Vec::new();
             let mut arc = |r: f64, angle: f64, sweep: f64| {
-                // Tessellate only for preview, clipping, and surface probes.
+                // Tessellate only for clipping and surface probes.
                 let sample_step = (2. * (1. - 0.02 / r).clamp(-1., 1.).acos()).min(PI / 18.);
                 let samples = ((sweep.abs() / sample_step).ceil() as usize).clamp(1, 90);
                 for n in 0..=samples {
@@ -70,7 +70,6 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
                 center,
                 diameter: gap,
                 outer_radius: radius_sq(&vertices, center).sqrt(),
-                check_points: vertices.clone(),
                 vertices,
                 arc_outline,
                 ..Default::default()

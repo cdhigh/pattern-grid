@@ -44,7 +44,7 @@ impl Probe {
         if len > 2.2 {
             self.gradient = self.gradient.map(|v| v / len * 2.2)
         }
-        for &p in &self.cell.check_points {
+        for &p in self.cell.check_points() {
             let w = self.at(p, limits);
             self.low = self.low.min(w);
             self.high = self.high.max(w);
@@ -251,7 +251,7 @@ impl Surface<'_> {
                         pc.floor - slack
                     };
                     std::iter::once(&pc.cell.center)
-                        .chain(&pc.cell.check_points)
+                        .chain(pc.cell.check_points())
                         .all(|&p| {
                             let top = self.frame.at(p, pc.at(p, limits));
                             let bottom = self.frame.at(p, base);
@@ -435,7 +435,7 @@ impl Surface<'_> {
         let mut ranges = Vec::with_capacity(probes.len());
         for pc in &probes {
             let start = corners.len();
-            let cp = &pc.cell.check_points;
+            let cp = pc.cell.check_points();
             let take = cp.len().min(max);
             for i in 0..take {
                 let p = cp[i * cp.len() / take];

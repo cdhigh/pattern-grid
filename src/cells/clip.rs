@@ -1,7 +1,6 @@
 //! Trim cells against a face outline and its interior holes.
 use super::*;
 use std::borrow::Cow;
-use std::fmt::Write;
 
 fn convex_polygon(cell: &mut CellCandidate) -> Vec<Vec2> {
     if cell.vertices.len() >= 3 {
@@ -97,18 +96,13 @@ fn half_planes(
     let nominal = lattice_pitch(spec);
     let (mut px, mut py) = (nominal.pitch_x, nominal.pitch_y);
     let mut reference = cells[0].center;
-    if let Some((origin, lattice)) = cells
-        .iter()
-        .find_map(|c| Some((c.center, c.lattice.as_ref()?)))
-    {
+    if let Some((origin, lattice)) = cells.iter().find_map(|c| Some((c.center, c.lattice?))) {
         reference = origin;
-        let x = len2(lattice.step_col);
-        let y = len2(lattice.step_row) * if nominal.stagger > 0. { 0.5 } else { 1. };
-        if x > 1e-3 {
-            px = x;
+        if lattice.pitch_x > 1e-3 {
+            px = lattice.pitch_x;
         }
-        if y > 1e-3 {
-            py = y;
+        if lattice.pitch_y > 1e-3 {
+            py = lattice.pitch_y;
         }
     }
     if spec.centered_motif() {
@@ -276,7 +270,7 @@ pub fn clip_cells_to_boundary(
                 crossing.push(hp);
                 if inside
                     && cell
-                        .check_points
+                        .check_points()
                         .iter()
                         .any(|&p| dot2(p, hp.normal) > hp.rhs + 1e-4)
                 {
@@ -285,7 +279,7 @@ pub fn clip_cells_to_boundary(
             }
         } else {
             let b = outer_bbox.unwrap();
-            inside = cell.check_points.iter().all(|&p| {
+            inside = cell.check_points().iter().all(|&p| {
                 p[0] >= b.u_min
                     && p[0] <= b.u_max
                     && p[1] >= b.v_min
@@ -294,7 +288,7 @@ pub fn clip_cells_to_boundary(
                     && !poly_edge_within_dist2(&poly, p, hole_margin)
             });
         }
-        let holes_clear = clear(cell.center, &cell.check_points);
+        let holes_clear = clear(cell.center, cell.check_points());
         if inside && holes_clear {
             out.push(cell);
             continue;
@@ -441,28 +435,13 @@ pub fn clip_cells_to_boundary(
             continue;
         }
 
-        // Only group clipped cells with the same relative outline to 0.01 mm.
-        if let Some(lat) = &mut cell.lattice {
-            let mut key = String::with_capacity(lat.group_key.len() + 6 + clipped.len() * 12);
-            key.push_str("clip_");
-            key.push_str(&lat.group_key);
-            key.push('_');
-            for (i, &p) in clipped.iter().enumerate() {
-                if i > 0 {
-                    key.push(';');
-                }
-                let [x, y] = sub2(p, center).map(|v| js_round(v * 100.) as i64);
-                write!(key, "{x},{y}").unwrap();
-            }
-            lat.group_key = std::rc::Rc::from(key);
-        }
         cell.kind = CellKind::FreePoly;
         cell.center = center;
         cell.sides = 0;
         cell.angle_deg = 0.;
         cell.slot_half_len = 0.;
         cell.outer_radius = radius_sq(&clipped, center).sqrt();
-        cell.check_points.clone_from(&clipped);
+        cell.check_points.clear();
         cell.vertices = clipped;
         cell.arc_outline.clear();
         out.push(cell);

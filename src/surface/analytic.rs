@@ -464,11 +464,7 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
         }
         let (mut min_r, mut sag) = (f64::INFINITY, 0_f64);
         for c in &cells {
-            for &[u, v] in if c.vertices.len() >= 3 {
-                &c.vertices
-            } else {
-                &c.check_points
-            } {
+            for &[u, v] in c.check_points() {
                 let r = radius(v);
                 min_r = min_r.min(r);
                 sag = sag.max((r - (r * r - (r * r * 0.99).min(u * u)).max(0.).sqrt()) * cos);

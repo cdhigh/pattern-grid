@@ -46,7 +46,6 @@ pub struct RingOp {
     pub toward_face_outward: bool,
     pub raised_start_offset: f64,
     pub raised_distance: f64,
-    pub uniform_tol: f64,
     pub circular_pattern: Option<CircularPattern>,
 }
 impl Default for RingOp {
@@ -59,7 +58,6 @@ impl Default for RingOp {
             toward_face_outward: false,
             raised_start_offset: 0.,
             raised_distance: 0.,
-            uniform_tol: 1e-3,
             circular_pattern: None,
         }
     }
@@ -89,7 +87,6 @@ pub struct Plan {
     pub ops: Option<Vec<RingOp>>,
     pub cut_to: Option<Vec3>,
     pub face_pick_point: Vec3,
-    pub sphere_preview: Option<SphereInfo>,
 }
 impl Default for Plan {
     fn default() -> Self {
@@ -106,7 +103,6 @@ impl Default for Plan {
             ops: None,
             cut_to: None,
             face_pick_point: [0.; 3],
-            sphere_preview: None,
         }
     }
 }
@@ -141,7 +137,7 @@ pub struct Prepared {
     pub plan: Plan,
 }
 
-pub fn prepare(host: &mut Host, params: &Params, preview: bool) -> Result<Vec<Prepared>> {
+pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
     #[derive(Deserialize)]
     struct Faces {
         faces: Vec<ModelFace>,
@@ -228,7 +224,7 @@ pub fn prepare(host: &mut Host, params: &Params, preview: bool) -> Result<Vec<Pr
             all_faces,
             all_edges,
         };
-        let mut plan = analyze(&mut ctx, &input, params, preview)?;
+        let mut plan = analyze(&mut ctx, &input, params)?;
         if plan
             .ops
             .as_ref()
@@ -275,12 +271,12 @@ pub fn prepare(host: &mut Host, params: &Params, preview: bool) -> Result<Vec<Pr
     Ok(prepared)
 }
 
-fn analyze(ctx: &mut Context, input: &FaceInput, p: &Params, preview: bool) -> Result<Plan> {
+fn analyze(ctx: &mut Context, input: &FaceInput, p: &Params) -> Result<Plan> {
     let face = input.face;
     match face.surface_type.as_str() {
         "cylinder" if face.cylinder.is_some() && !p.straight => analytic::cylinder(ctx, input, p),
         "cone" if face.cone.is_some() => analytic::cone(ctx, input, p),
-        "sphere" if face.sphere.is_some() => analytic::sphere(ctx, input, p, preview),
+        "sphere" if face.sphere.is_some() => analytic::sphere(ctx, input, p),
         "torus" if face.torus.is_some() => analytic::torus(ctx, input, p),
         _ => {
             if face.surface_type != "plane" && !p.straight {
@@ -442,9 +438,10 @@ fn filter_probes(
         };
         let start = points.len();
         points.push(center);
-        let n = checks.min(c.check_points.len());
+        let cp = c.check_points();
+        let n = checks.min(cp.len());
         for k in 0..n {
-            let mut v = c.check_points[k * c.check_points.len() / n];
+            let mut v = cp[k * cp.len() / n];
             if margin > 0. {
                 let delta = sub2(v, c.center);
                 let d = len2(delta);

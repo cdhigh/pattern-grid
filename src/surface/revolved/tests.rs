@@ -76,8 +76,10 @@ fn barrel_matches_original_meridian_and_sector_plans() {
             vec![(18, 5, 10.1040215930809), (10, 5, 9.342633214877424)],
         ),
     ] {
-        let p = Params::parse(&json!({"faces":[{"body":"b","index":0}],"shape":shape}).to_string())
-            .unwrap();
+        let p = Params::parse(
+            &json!({"faces":[{"body":"b","index":0}],"shape":shape,"depth":2}).to_string(),
+        )
+        .unwrap();
         let mut runtime = Barrel;
         let mut host = Host::new(&mut runtime);
         let mut ctx = Context {

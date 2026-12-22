@@ -166,7 +166,6 @@ pub(super) fn bands(radius: f64, web: f64, rings: usize, angle_deg: f64) -> Vec<
             diameter: r_hi - r_bot,
             angle_deg,
             outer_radius: radius_sq(&vertices, center).sqrt(),
-            check_points: vertices.clone(),
             vertices,
             arc_outline,
             ..Default::default()
@@ -176,9 +175,7 @@ pub(super) fn bands(radius: f64, web: f64, rings: usize, angle_deg: f64) -> Vec<
 }
 
 fn fan_key(cell: &CellCandidate) -> Option<(bool, i32, i32)> {
-    cell.lattice
-        .as_ref()
-        .map(|l| (l.group_key.ends_with("_1"), l.row, l.col))
+    cell.lattice.map(|l| (l.parity, l.row, l.col))
 }
 
 pub(crate) fn fan_band_count(cells: &[CellCandidate]) -> usize {

@@ -2,12 +2,7 @@ use super::*;
 
 mod globe;
 
-pub(in crate::surface) fn sphere(
-    ctx: &mut Context,
-    i: &FaceInput,
-    p: &Params,
-    preview: bool,
-) -> Result<Plan> {
+pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan> {
     let sphere = i.face.sphere.unwrap();
     let SphereInfo { center, radius: r } = sphere;
     let boundary = boundary(i);
@@ -129,7 +124,6 @@ pub(in crate::surface) fn sphere(
         extrude_sweep_distance: r * 1.2,
         plane_clearance: 2.,
         face_pick_point: round3(if procedural { i.pick_point } else { pt }),
-        sphere_preview: procedural.then_some(sphere),
         ..Default::default()
     };
     let map = |x, y, d, limit: f64, pt: Vec2| {
@@ -149,7 +143,7 @@ pub(in crate::surface) fn sphere(
         let mut raw = generate_cells(domain, &spec, p.margin);
         raw.retain(|c| {
             if spherical_cut {
-                c.check_points
+                c.check_points()
                     .iter()
                     .all(|&q| len2(q) + p.margin <= safe + 1e-8)
             } else {
@@ -205,29 +199,17 @@ pub(in crate::surface) fn sphere(
                 - ((half * std::f64::consts::SQRT_2 / r).min(0.95))
                     .asin()
                     .cos());
-        let mut axes: [(usize, Vec3); 6] = [
-            (0, [0., 0., 1.]),
-            (1, [0., 0., -1.]),
-            (2, [1., 0., 0.]),
-            (3, [-1., 0., 0.]),
-            (4, [0., 1., 0.]),
-            (5, [0., -1., 0.]),
-        ];
-        if preview {
-            // Visit the axis FaceJobs::new would select first (matching max_by's last-tie rule)
-            // so preview stops after the first non-empty patch without classifying the other 5.
-            let pick = sub3(plan.face_pick_point, center);
-            let axis_score = |d: Vec3| {
-                let orig = round3(origin(d, clearance(half)));
-                dot3(pick, norm3(sub3(orig, center)).unwrap_or([0.; 3]))
-            };
-            axes.sort_by(|&(ka, da), &(kb, db)| {
-                axis_score(db)
-                    .total_cmp(&axis_score(da))
-                    .then_with(|| kb.cmp(&ka))
-            });
-        }
-        for (k, d) in axes {
+        for (k, d) in [
+            [0., 0., 1.],
+            [0., 0., -1.],
+            [1., 0., 0.],
+            [-1., 0., 0.],
+            [0., 1., 0.],
+            [0., -1., 0.],
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let b = ortho_basis(oriented(d, convex));
             let s = GridSpec {
                 seed: spec.seed.wrapping_add(k as i32 * 31),
@@ -258,7 +240,7 @@ pub(in crate::surface) fn sphere(
                 )?
             }
             if spherical_cut && convex {
-                cells.retain(|cell| cell.check_points.iter().all(|&q| len2(q) <= radius_limit));
+                cells.retain(|cell| cell.check_points().iter().all(|&q| len2(q) <= radius_limit));
             }
             if whole_seigaiha {
                 retain_whole_seigaiha_fans(&mut cells, seigaiha_expected);
@@ -285,9 +267,6 @@ pub(in crate::surface) fn sphere(
                 raised_distance: p.depth + sag + 1.8,
                 ..Default::default()
             });
-            if preview {
-                break;
-            }
         }
         return Ok(plan);
     }

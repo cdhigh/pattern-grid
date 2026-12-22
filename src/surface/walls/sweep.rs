@@ -390,11 +390,12 @@ fn validate(
             } else {
                 0.9
             };
-        let take = cell.check_points.len().min(max);
+        let cp = cell.check_points();
+        let take = cp.len().min(max);
         let mut points = [([0.; 3], 0.); 4];
         let mut high = 0.0_f64;
         for (i, slot) in points.iter_mut().take(take).enumerate() {
-            let p = curve.position(cell.check_points[i * cell.check_points.len() / take]);
+            let p = curve.position(cp[i * cp.len() / take]);
             let w = dot3(sub3(p, mid.pos), mid.normal);
             *slot = (p, w);
             high = high.max(w);
@@ -437,7 +438,7 @@ fn validate(
             // Cache on-wall positions once for all candidate patch fits.
             item.boundary = item
                 .cell
-                .check_points
+                .check_points()
                 .iter()
                 .map(|&p| curve.position(p))
                 .collect();
@@ -578,42 +579,34 @@ fn patches(
                 z: st.n,
             },
         };
-        let compress = st.min_dot >= 21_f64.to_radians().cos();
         let mut cells = Vec::with_capacity(items.len());
         for it in items {
             let mut cell = std::mem::take(&mut it.cell);
-            if matches!(
+            if !matches!(
                 cell.kind,
                 CellKind::Circle | CellKind::Slot | CellKind::Quatrefoil
             ) {
-                for (p, &v) in cell.check_points.iter_mut().zip(&it.boundary) {
-                    *p = frame.project(v)
-                }
-            } else {
                 if cell.vertices.len() < 3 {
                     let sides = if cell.sides == 0 { 6 } else { cell.sides };
                     cell.vertices =
                         regular_poly_vertices(cell.center, cell.diameter, sides, cell.angle_deg);
-                }
-                if cell.vertices == cell.check_points {
-                    for (p, &v) in cell.vertices.iter_mut().zip(&it.boundary) {
-                        *p = frame.project(v)
-                    }
-                } else {
                     for v in &mut cell.vertices {
                         *v = frame.project(curve.position(*v))
+                    }
+                } else {
+                    for (p, &v) in cell.vertices.iter_mut().zip(&it.boundary) {
+                        *p = frame.project(v)
                     }
                 }
                 cell.kind = CellKind::FreePoly;
                 cell.arc_outline.clear();
                 cell.sides = cell.vertices.len();
                 cell.angle_deg = 0.;
-                cell.check_points.clone_from(&cell.vertices);
+                cell.check_points.clear();
             }
             cell.center = frame.project(it.mid.pos);
             cells.push(cell)
         }
-        project_lattice(&mut cells, compress);
         let top = st.hi + drift + params.depth;
         let base = st.lo - drift - params.depth.clamp(1.2, 2.2);
         let raised_w = plane_w.max(top + 0.8);
@@ -628,64 +621,8 @@ fn patches(
             cut_distance: (plane_w - (st.lo - drift - params.depth)).max(0.3),
             raised_start_offset: (raised_w - top).max(0.2),
             raised_distance: (top - base).max(0.3),
-            uniform_tol: if compress { 0.75 } else { 1e-3 },
             ..Default::default()
         });
     }
     ops
-}
-
-// Measure projected lattice steps on gentle bends. On sharper bends only
-// adjacent cells along the straight extrusion axis can share a command.
-fn project_lattice(cells: &mut [CellCandidate], compress: bool) {
-    use std::rc::Rc;
-    if !compress {
-        for cell in cells {
-            let Some(lat) = &mut cell.lattice else {
-                continue;
-            };
-            if lat.step_row[0].abs() < 1e-4 {
-                lat.group_key = Rc::from(format!("{}_c{}", lat.group_key, lat.col));
-                lat.col = 0;
-                lat.step_row[0] = 0.;
-            } else if lat.step_col[0].abs() < 1e-4 {
-                lat.group_key = Rc::from(format!("{}_r{}", lat.group_key, lat.row));
-                lat.row = 0;
-                lat.step_col[0] = 0.;
-            } else {
-                cell.lattice = None
-            }
-        }
-        return;
-    }
-    let mut sums: BTreeMap<Rc<str>, [(Vec2, usize); 2]> = BTreeMap::new();
-    let mut positions = BTreeMap::new();
-    for cell in cells.iter() {
-        if let Some(l) = &cell.lattice {
-            positions.insert((l.group_key.as_ref(), l.row, l.col), cell.center);
-        }
-    }
-    for cell in cells.iter() {
-        let Some(l) = &cell.lattice else { continue };
-        for (i, (r, c)) in [(l.row, l.col + 1), (l.row + 1, l.col)]
-            .into_iter()
-            .enumerate()
-        {
-            if let Some(&next) = positions.get(&(l.group_key.as_ref(), r, c)) {
-                let acc = &mut sums.entry(Rc::clone(&l.group_key)).or_default()[i];
-                acc.0 = add2(acc.0, sub2(next, cell.center));
-                acc.1 += 1;
-            }
-        }
-    }
-    for cell in cells {
-        let Some(l) = &mut cell.lattice else { continue };
-        if let Some(pair) = sums.get(&l.group_key) {
-            for (dest, &(sum, n)) in [&mut l.step_col, &mut l.step_row].into_iter().zip(pair) {
-                if n > 0 {
-                    *dest = sum.map(|v| v / n as f64)
-                }
-            }
-        }
-    }
 }

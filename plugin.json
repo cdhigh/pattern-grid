@@ -11,25 +11,13 @@
       "inspect.classify_points",
       "model.edges",
       "model.faces",
-      "plugin.preview",
-      "sketch.arc.three_point",
-      "sketch.circle.center",
-      "sketch.create",
       "sketch.finish",
       "sketch.insert_dxf",
-      "sketch.line",
-      "sketch.pattern.circular",
-      "sketch.pattern.rectangular",
-      "sketch.polygon.circumscribed",
-      "sketch.slot.center_to_center",
       "solid.emboss",
       "solid.extrude",
       "solid.pattern.circular",
       "timeline.group"
     ],
-    "permissions": {
-      "command_groups": ["file"]
-    },
     "entries": [
       {
         "name": "apply",
@@ -37,7 +25,7 @@
         "input_schema": {
           "type": "object",
           "title": "Pattern Grid",
-          "description": "On spheres, Concentric previews up to two rings. Other patterns may show a sample. Run creates the full pattern.",
+          "description": "Applies cut or raised geometric cell patterns to selected flat and curved faces.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-field-order": "declared",
           "required": ["faces"],
@@ -185,7 +173,7 @@
               "type": "number",
               "title": "Depth",
               "description": "Cut depth (set slightly larger than wall thickness for through-holes) or raised height.",
-              "default": 2,
+              "default": 3,
               "minimum": 0.05,
               "maximum": 500,
               "unit": "mm"

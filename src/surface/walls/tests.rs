@@ -14,7 +14,7 @@ impl Runtime for Mock {
     }
 }
 fn params() -> Params {
-    Params::parse(r#"{"faces":[{"body":"Part"}]}"#).unwrap()
+    Params::parse(r#"{"faces":[{"body":"Part"}],"depth":2}"#).unwrap()
 }
 
 #[test]

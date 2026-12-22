@@ -110,22 +110,26 @@ def install(cli, work, tag, wasm, fuel=None):
     directory = work / tag
     directory.mkdir()
     archive = directory / "pattern-grid.zip"
+    manifest_data = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as package:
         if fuel:
-            manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-            manifest["runtime"]["limits"]["fuel"] = fuel
-            package.writestr("plugin.json", json.dumps(manifest))
+            manifest_data["runtime"]["limits"]["fuel"] = fuel
+            package.writestr("plugin.json", json.dumps(manifest_data))
         else:
             package.write(ROOT / "plugin.json", "plugin.json")
         package.write(ROOT / "icons/pattern-grid.svg", "icons/pattern-grid.svg")
         package.write(wasm, "pattern-grid.wasm")
     flags = ["--plugins-dir", directory / "apps", "--keep-plugin-approvals"]
+    install_params = {"path": str(archive)}
+    groups = manifest_data.get("runtime", {}).get("permissions", {}).get("command_groups")
+    if groups:
+        install_params["approve"] = {"command_groups": groups}
     manifest = json.loads(
         invoke(
             cli,
             "exec",
             "plugin.install",
-            json.dumps({"path": str(archive), "approve": {"command_groups": ["file"]}}),
+            json.dumps(install_params),
             *flags,
         )
     )

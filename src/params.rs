@@ -105,7 +105,7 @@ impl Params {
                 ));
             }
         }
-        let depth = num("depth", 2., 0.05, 500.)?;
+        let depth = num("depth", 3., 0.05, 500.)?;
         let margin = num("margin", 1.5, 0., 200.)?;
         let angle_deg = num("angle", 0., -360., 360.)?;
         let straight = match choice("projection", "conformal") {

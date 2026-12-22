@@ -244,9 +244,6 @@ pub fn round_num(n: f64) -> f64 {
     let r = js_round(n * 1e6) / 1e6;
     if r == 0. { 0. } else { r }
 }
-pub fn round2(p: Vec2) -> Vec2 {
-    p.map(round_num)
-}
 pub fn round3(p: Vec3) -> Vec3 {
     p.map(round_num)
 }

@@ -11,7 +11,7 @@ SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0
 - **Hub diameter** 是切除后中心保留的实心直径，默认 4 mm。支撑在中心交汇时也会保留材料。
 - **Web** 同时设置圆环和直线支撑的宽度，**Margin** 控制距选面边缘的留量。打开 **Advanced** 后可用 **Grid angle** 旋转辐条。
 
-在球面切除同心圆、组子、笼目、斐波那契螺旋、冰裂纹或 Voronoi 时，**Depth** 是沿球面法线测量的深度，凹槽底面跟随偏移后的球面。凸球面的切除深度须小于球半径，可用的开口范围由偏移球面决定。同心圆在最靠近选面点的球面区域预览前两圈可用开口。组子、笼目、斐波那契螺旋、冰裂纹和 Voronoi 在该区域预览最多 4 个单元。点击 **Run** 生成完整的实体切除或凸起。
+在球面切除同心圆、组子、笼目、斐波那契螺旋、冰裂纹或 Voronoi 时，**Depth** 是沿球面法线测量的深度，凹槽底面跟随偏移后的球面。凸球面的切除深度须小于球半径，可用的开口范围由偏移球面决定。预览与 **Run** 使用同一条内联 DXF 路径，保证所见即所得。
 
 在完整球面上使用 **Conformal wrap** 时，同心圆沿三个轴的正负方向排成六组。Voronoi 使用整球共用的种子，圆形配合 **Layout = Fibonacci** 沿整球黄金角螺旋均匀排布圆孔，冰裂纹在同一张球面网格上分裂出 T 形接点，组子和笼目沿闭合的三角网生成（笼目取各边中点构成三角形与六/五边形交替网格）。相邻区域共用骨架，开口可以跨过投影分区的边界。向球心加工时，插件会在开口可能侵入相邻区域的地方收窄轮廓，以保留深处的肋条。**Max cells** 达到上限时会降低整球密度，保留连续的分布。
 
@@ -41,7 +41,7 @@ cargo run --release --locked -p xtask
     └── pattern-grid.svg
 ```
 
-SolidCraft 不链接 WASI。单独执行 `cargo build --target wasm32-unknown-unknown` 只生成核心模块，仍须封装为组件。正式执行需要清单里的 `file` 命令组权限，以便通过 `sketch.insert_dxf` 提交内存中的 DXF 文本。插件不需要授予本地文件夹访问权。
+SolidCraft 不链接 WASI。单独执行 `cargo build --target wasm32-unknown-unknown` 只生成核心模块，仍须封装为组件。预览与正式执行都通过 `sketch.insert_dxf` 提交内存中的内联 DXF 文本（SolidCraft nightly 已免 `file` 命令组权限），插件无需申请任何文件或命令组权限。
 
 ## 验证
 
@@ -76,8 +76,8 @@ python tests/compare.py --cli "C:\path\to\solidcraft-cli.exe" --cases bend_dense
 - `src/host.rs` 封装命令、错误、进度、取消和调用计数。每次点分类最多 256 点。宿主对命令、进度和日志计数，常规建模预算为 248 次，余量留给收尾与提示。
 - `src/surface/` 分析原始拓扑并规划草图。平面和圆柱使用裁剪与点分类。圆锥、球和环面使用自适应排环。自由曲面依次尝试旋转轮廓、管状放样、拉伸侧壁和通用分带。多面共用拓扑及截面缓存。
 - `src/math.rs`、`src/cells/` 与 `src/cells.rs` 提供几何、格点、Voronoi 及裁剪。`src/ice_ray/` 负责带标记的 Voronoi、T 形连接优化、直线拟合和周期拼接。
-- `src/sketch/` 和 `src/sketch.rs` 只规划一次绘制操作。正式执行按实体边界拆分 DXF，每批原文最多 500,000 字节。预览用矩形阵列，每次最多 500 个实例。预算紧张时预览会抽样。
-- `src/apply.rs` 在所有选面完成分析后创建草图、压印、拉伸和圆周阵列，按面分组并一次隐藏草图。返回值中的 `faces_processed`、`rings` 和 `total_cells` 反映实际完成量。宿主返回建模错误时向上报告，避免把失败特征计入成功结果。
+- `src/sketch.rs` 负责内联 DXF 编码与分块发送：预览和正式执行共用同一条路径，按实体边界拆分为每批最多 500,000 字节的文本块，首块直接带 `plane` 创建草图并用 `LWPOLYLINE` bulge 保持圆弧精确。
+- `src/apply.rs` 在所有选面完成分析后按任务流式发送草图并执行压印、拉伸和圆周阵列，按面分组并一次隐藏草图。返回值中的 `faces_processed`、`rings` 和 `total_cells` 反映实际完成量。宿主返回建模错误时向上报告，避免把失败特征计入成功结果。
 
 原版实现、构建文件、接口及迁移前的组件保留在 `old_ts/`。需要重新构建对照组件时可在该目录执行 `npm ci` 和 `npm run build`。Rust 构建不依赖 Node.js。
 

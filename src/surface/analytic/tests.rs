@@ -132,6 +132,9 @@ fn check(
         all_edges: &edges,
     };
     options["faces"] = json!([{"body":body,"name":"wall"}]);
+    if options.get("depth").is_none() {
+        options["depth"] = json!(2);
+    }
     let p = Params::parse(&options.to_string()).unwrap();
     let mut runtime = Classifier;
     let mut host = Host::new(&mut runtime);
@@ -142,7 +145,7 @@ fn check(
     let plan = match kind {
         Kind::Cylinder => cylinder(&mut ctx, &input, &p),
         Kind::Cone => cone(&mut ctx, &input, &p),
-        Kind::Sphere => sphere(&mut ctx, &input, &p, false),
+        Kind::Sphere => sphere(&mut ctx, &input, &p),
         Kind::Torus => torus(&mut ctx, &input, &p),
         _ => unreachable!(),
     }
@@ -354,12 +357,7 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         let a = da * da - cos2;
         let max_z = 50. - p.margin * cos;
         for cell in &op.cells {
-            let pts = if cell.vertices.len() >= 3 {
-                &cell.vertices
-            } else {
-                &cell.check_points
-            };
-            for &[u, v] in pts {
+            for &[u, v] in cell.check_points() {
                 let start = add3(
                     add3(op.plane.origin, scale3(op.plane.x_dir, u)),
                     scale3(op.plane.y_dir, v),

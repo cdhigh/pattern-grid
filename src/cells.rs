@@ -1,10 +1,7 @@
 //! Cell geometry and lattice layout in sketch coordinates (millimetres).
 use crate::math::*;
 use serde::{Deserialize, Serialize};
-use std::{
-    f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2},
-    rc::Rc,
-};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
 mod clip;
 mod concentric;
@@ -124,24 +121,13 @@ pub enum CellKind {
     FreePoly,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Lattice {
-    pub group_key: Rc<str>,
+    pub parity: bool,
     pub row: i32,
     pub col: i32,
-    pub step_col: Vec2,
-    pub step_row: Vec2,
-}
-impl Default for Lattice {
-    fn default() -> Self {
-        Self {
-            group_key: Rc::from(""),
-            row: 0,
-            col: 0,
-            step_col: [0.; 2],
-            step_row: [0.; 2],
-        }
-    }
+    pub pitch_x: f64,
+    pub pitch_y: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,6 +144,18 @@ pub struct CellCandidate {
     pub check_points: Vec<Vec2>,
     pub outer_radius: f64,
     pub lattice: Option<Lattice>,
+}
+
+impl CellCandidate {
+    /// Boundary probe points: reuses `vertices` for polygon/arc cells to avoid duplicate allocations.
+    #[inline]
+    pub fn check_points(&self) -> &[Vec2] {
+        if self.vertices.is_empty() {
+            &self.check_points
+        } else {
+            &self.vertices
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -265,31 +263,6 @@ pub fn quatrefoil_check_points(center: Vec2, size: f64, angle_deg: f64) -> Vec<V
     )
 }
 
-/// Approximate each of the four semicircular lobes at the requested preview resolution.
-pub fn quatrefoil_poly_vertices(
-    center: Vec2,
-    size: f64,
-    angle_deg: f64,
-    steps_per_lobe: usize,
-) -> Vec<Vec2> {
-    let r = size * 0.25;
-    let mut pts = Vec::with_capacity(steps_per_lobe * 4);
-    let (sin, cos) = radians(angle_deg).sin_cos();
-    for (origin, base) in [
-        ([r, 0.], -PI / 2.),
-        ([0., r], 0.),
-        ([-r, 0.], PI / 2.),
-        ([0., -r], PI),
-    ] {
-        for i in 0..steps_per_lobe {
-            let (s, c) = (base + i as f64 * PI / steps_per_lobe as f64).sin_cos();
-            let [x, y] = add2(origin, [r * c, r * s]);
-            pts.push(add2(center, [x * cos - y * sin, x * sin + y * cos]));
-        }
-    }
-    pts
-}
-
 pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> CellCandidate {
     let GridSpec {
         shape,
@@ -337,7 +310,6 @@ pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> 
                 cell.outer_radius = size * 0.5 / (PI / cell.sides as f64).cos();
             }
             cell.vertices = regular_poly_vertices(center, size, cell.sides, cell.angle_deg);
-            cell.check_points = cell.vertices.clone();
         }
     }
     cell
@@ -346,7 +318,7 @@ pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> 
 pub fn cell_extents(spec: &GridSpec, flip_triangle: bool) -> CellExtents {
     let cell = build_single_cell([0.; 2], spec, flip_triangle);
     let (mut half_u, mut ext_up, mut ext_down) = (0.1_f64, 0.1_f64, 0.1_f64);
-    for [x, y] in cell.check_points {
+    for &[x, y] in cell.check_points() {
         half_u = half_u.max(x.abs());
         ext_up = ext_up.max(y);
         ext_down = ext_down.max(-y);
@@ -420,7 +392,6 @@ fn free_poly(vertices: Vec<Vec2>, diameter: f64) -> CellCandidate {
         center,
         outer_radius: radius_sq(&vertices, center).sqrt(),
         diameter,
-        check_points: vertices.clone(),
         vertices,
         ..Default::default()
     }
@@ -440,13 +411,13 @@ fn phase(span: f64, extent: f64, pitch: f64) -> f64 {
 /// cells whose bounding circles intersect the approximate sketch domain.
 struct Template {
     cell: CellCandidate,
-    keys: [Rc<str>; 2],
     bbox: Domain2D,
 }
 
 impl Template {
-    fn new(cell: CellCandidate, key: &str) -> Self {
-        let bbox = if cell.check_points.is_empty() {
+    fn new(cell: CellCandidate) -> Self {
+        let cp = cell.check_points();
+        let bbox = if cp.is_empty() {
             Domain2D {
                 u_min: cell.center[0] - cell.outer_radius,
                 u_max: cell.center[0] + cell.outer_radius,
@@ -454,22 +425,23 @@ impl Template {
                 v_max: cell.center[1] + cell.outer_radius,
             }
         } else {
-            bounds(&cell.check_points)
+            bounds(cp)
         };
-        Self {
-            cell,
-            keys: [Rc::from(format!("{key}_0")), Rc::from(format!("{key}_1"))],
-            bbox,
-        }
+        Self { cell, bbox }
     }
 
     fn place(&self, origin: Vec2, lattice: Lattice) -> CellCandidate {
         let cell = &self.cell;
-        let check_points: Vec<_> = cell.check_points.iter().map(|&v| add2(origin, v)).collect();
-        let vertices = if cell.vertices.is_empty() {
-            vec![]
+        let (vertices, check_points) = if cell.vertices.is_empty() {
+            (
+                vec![],
+                cell.check_points.iter().map(|&v| add2(origin, v)).collect(),
+            )
         } else {
-            check_points.clone()
+            (
+                cell.vertices.iter().map(|&v| add2(origin, v)).collect(),
+                vec![],
+            )
         };
         CellCandidate {
             center: add2(origin, cell.center),
@@ -493,7 +465,6 @@ impl Template {
 
 fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
     use CellShape::*;
-    let tag = if flip { "dn" } else { "up" };
     if spec.shape == Kagome {
         // Trihexagonal (3.6.3.6) tiling: one hexagon plus two equilateral
         // triangles per Bravais lattice point, all inset by half the web.
@@ -504,19 +475,19 @@ fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
             let verts = regular_poly_vertices([0.; 2], 2. * r_hex, 6, spec.angle_deg);
             let mut cell = free_poly(verts, 2. * r_hex);
             cell.sides = 6;
-            out.push(Template::new(cell, "kagome_hex"));
+            out.push(Template::new(cell));
         }
         let r_tri = a / (2. * 3_f64.sqrt()) - spec.web * 0.5;
         if r_tri >= 0.1 {
             let offset = 2. * a / 3_f64.sqrt();
             let rad = radians(spec.angle_deg);
-            for (sign, tri_angle, name) in [(1., 90., "kagome_up"), (-1., -90., "kagome_dn")] {
+            for (sign, tri_angle) in [(1., 90.), (-1., -90.)] {
                 let center = rot2([0., sign * offset], rad);
                 let verts =
                     regular_poly_vertices(center, 2. * r_tri, 3, spec.angle_deg + tri_angle);
                 let mut cell = free_poly(verts, 2. * r_tri);
                 cell.sides = 3;
-                out.push(Template::new(cell, name));
+                out.push(Template::new(cell));
             }
         }
         return out;
@@ -524,20 +495,11 @@ fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
     if spec.shape == Seigaiha {
         return seigaiha::bands(r_eff, spec.web, spec.rings, spec.angle_deg)
             .into_iter()
-            .enumerate()
-            .map(|(k, cell)| Template::new(cell, &format!("seigaiha_{k}")))
+            .map(Template::new)
             .collect();
     }
     if spec.shape != Kumiko {
-        let cell = build_single_cell([0.; 2], spec, flip);
-        let key = match spec.shape {
-            Triangle => format!("tri_{tag}"),
-            Circle => "circle".into(),
-            Slot => "slot".into(),
-            Quatrefoil => "quatrefoil".into(),
-            _ => format!("poly{}", cell.sides),
-        };
-        return vec![Template::new(cell, &key)];
+        return vec![Template::new(build_single_cell([0.; 2], spec, flip))];
     }
     // Asanoha divides each equilateral triangle into three 120-30-30
     // triangles, inset by half the web on every edge.
@@ -559,7 +521,7 @@ fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
             ];
             let mut cell = free_poly(verts, 2. * h);
             cell.sides = 3;
-            Template::new(cell, &format!("kumiko_{tag}_{k}"))
+            Template::new(cell)
         })
         .collect()
 }
@@ -654,8 +616,6 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     };
     let (s, c) = radians(spec.angle_deg).sin_cos();
     let rotate = |x: f64, y: f64| [x * c - y * s, x * s + y * c];
-    let step_col = rotate(pitch_x, 0.);
-    let step_row = rotate(0., if stagger > 0. { pitch_y * 2. } else { pitch_y });
     let origin = [
         if seamless {
             0.
@@ -763,11 +723,11 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
                         cells.push(t.place(
                             place_origin,
                             Lattice {
-                                group_key: t.keys[parity].clone(),
+                                parity: parity != 0,
                                 row: lattice_row,
                                 col,
-                                step_col,
-                                step_row,
+                                pitch_x,
+                                pitch_y,
                             },
                         ));
                     } else if whole_fan {
@@ -1119,7 +1079,7 @@ mod tests {
             for c in &cells {
                 let lat = c.lattice.as_ref().unwrap();
                 *per_fan
-                    .entry((lat.group_key.ends_with("_1"), lat.row, lat.col))
+                    .entry((lat.parity, lat.row, lat.col))
                     .or_insert(0usize) += 1;
             }
             assert!(

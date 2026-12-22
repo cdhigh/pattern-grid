@@ -6,7 +6,6 @@ struct Model {
     reject_inner: bool,
     sphere: bool,
     mixed: bool,
-    preview: bool,
     cancel: bool,
     fail: bool,
     commands: Vec<(String, Value)>,
@@ -42,7 +41,6 @@ impl Runtime for Model {
         let v: Value = serde_json::from_str(args).unwrap();
         self.commands.push((cmd.into(), v.clone()));
         let result = match cmd {
-            "plugin.preview" => json!({"preview":self.preview}),
             "model.faces" if self.mixed => json!({"faces":[
                 {
                     "index":1,"name":"top","point":[20,15,4],"area":1200.,"surface_type":"plane",
@@ -95,22 +93,18 @@ impl Runtime for Model {
                 }
                 json!({"results":vec![json!({"class":"on","normal":[0,0,1],"face":"top"});n]})
             }
-            "sketch.create" => json!({"sketch":self.commands.len()}),
-            "sketch.circle.center"
-            | "sketch.arc.three_point"
-            | "sketch.polygon.circumscribed"
-            | "sketch.slot.center_to_center"
-            | "sketch.line" => json!({"created":{"curves":["c1"]}}),
+            "sketch.insert_dxf" => {
+                assert!(v.get("path").is_none(), "inline DXF must not send path");
+                assert!(v["text"].is_string());
+                let id = self.commands.len();
+                let created = v.get("plane").is_some().then_some(id);
+                json!({"sketch":id,"created_sketch":created})
+            }
             "solid.emboss" | "solid.extrude" if self.fail => json!({"error":"invalid solid"}),
             "solid.emboss" | "solid.extrude" => {
                 json!({"feature":self.commands.len(),"name":"feature"})
             }
-            "sketch.pattern.circular"
-            | "sketch.pattern.rectangular"
-            | "sketch.finish"
-            | "sketch.insert_dxf"
-            | "browser.visibility"
-            | "timeline.group" => json!({}),
+            "sketch.finish" | "browser.visibility" | "timeline.group" => json!({}),
             _ => panic!("unexpected command {cmd}"),
         };
         Ok(result.to_string())
@@ -134,6 +128,19 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         desc.chars().count()
     );
     assert!(desc.chars().all(|c| !c.is_control()));
+    assert!(
+        manifest["runtime"].get("permissions").is_none(),
+        "inline DXF should not require file permissions"
+    );
+    let commands: Vec<&str> = manifest["runtime"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(commands.contains(&"sketch.insert_dxf"));
+    assert!(!commands.contains(&"plugin.preview"));
+    assert!(!commands.contains(&"sketch.create"));
     let props = &manifest["runtime"]["entries"][0]["input_schema"]["properties"];
     for item in props["shape"]["oneOf"].as_array().unwrap() {
         let shape = item["const"].as_str().unwrap();
@@ -159,10 +166,12 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     )
     .unwrap();
     assert_eq!(hex.grid.clip, crate::cells::CellClip::Snap);
+    assert_eq!(hex.depth, 3.);
+    assert_eq!(props["depth"]["default"], 3);
 }
 
 #[test]
-fn procedural_sphere_previews_a_solid_sample_and_run_respects_cut_depth() {
+fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
     for (shape, dot_grid) in [
         ("concentric", "hexagonal"),
         ("kumiko", "hexagonal"),
@@ -179,41 +188,28 @@ fn procedural_sphere_previews_a_solid_sample_and_run_respects_cut_depth() {
             "depth":2,
             "hub_diameter":6
         });
-        let mut preview = Model {
+        let mut model = Model {
             sphere: true,
-            preview: true,
             ..Default::default()
         };
-        let out = apply(&mut preview, params.clone());
-        assert_eq!(preview.count("sketch.create"), 1, "{shape}");
-        if shape == "concentric" {
-            assert_eq!(out["total_cells"], 16);
-            assert_eq!(preview.count("sketch.arc.three_point"), 4);
-            assert_eq!(preview.count("sketch.pattern.circular"), 2);
-            assert_eq!(preview.first("sketch.pattern.circular")["count"], 8);
-        } else if shape == "seigaiha" {
-            assert_eq!(out["total_cells"], 4, "{shape}");
-            assert!(preview.count("sketch.arc.three_point") >= 2, "{shape}");
-        } else {
-            assert_eq!(out["total_cells"], 4, "{shape}");
-            assert!((1..=4).contains(&preview.count("sketch.line")), "{shape}");
+        apply(&mut model, params);
+        assert_eq!(model.count("sketch.insert_dxf"), 6, "{shape}");
+        assert_eq!(model.count("solid.extrude"), 6, "{shape}");
+        assert_eq!(model.count("sketch.finish"), 6, "{shape}");
+        for (_, args) in model
+            .commands
+            .iter()
+            .filter(|(cmd, _)| cmd == "sketch.insert_dxf")
+        {
+            assert!(args.get("plane").is_some(), "{shape}");
+            if matches!(shape, "concentric" | "seigaiha") {
+                assert!(
+                    args["text"].as_str().unwrap().contains("\n42\n"),
+                    "{shape}: expected exact DXF arcs"
+                );
+            }
         }
-        assert_eq!(preview.count("solid.extrude"), 1, "{shape}");
-        assert_eq!(preview.first("solid.extrude")["to_offset"], 2., "{shape}");
-        assert!(
-            preview.first("sketch.create")["plane"]["origin"][2]
-                .as_f64()
-                .unwrap()
-                > 24.,
-            "{shape}: preview uses the picked side"
-        );
-        let mut commit = Model {
-            sphere: true,
-            ..Default::default()
-        };
-        apply(&mut commit, params);
-        assert_eq!(commit.count("solid.extrude"), 6, "{shape}");
-        for (_, args) in commit
+        for (_, args) in model
             .commands
             .iter()
             .filter(|(cmd, _)| cmd == "solid.extrude")
@@ -256,24 +252,20 @@ fn validates_before_any_host_calls() {
 }
 
 #[test]
-fn concentric_preview_and_commit_draw_the_same_openings() {
-    let mut preview = Model {
-        preview: true,
-        ..Default::default()
-    };
-    let mut commit = Model::default();
+fn concentric_draws_exact_dxf_arcs() {
+    let mut model = Model::default();
     let params = json!({"faces":[{"body":"A","index":1}],"shape":"concentric",
         "spokes":6,"ring_spacing":5,"hub_diameter":3,"web":1});
-    let out = apply(&mut preview, params.clone());
-    let full = apply(&mut commit, params);
-    assert_eq!(out["details"], full["details"]);
+    let full = apply(&mut model, params);
     assert_eq!(full["total_cells"], 12);
-    assert_eq!(preview.count("sketch.line"), 12);
-    assert_eq!(preview.first("sketch.line")["closed"], true);
-    let dxf = commit.first("sketch.insert_dxf")["text"].as_str().unwrap();
+    assert_eq!(model.count("sketch.insert_dxf"), 1);
+    let insert = model.first("sketch.insert_dxf");
+    assert!(insert.get("plane").is_some());
+    let dxf = insert["text"].as_str().unwrap();
     assert_eq!(dxf.matches("0\nLWPOLYLINE\n").count(), 12);
     assert_eq!(dxf.matches("\n42\n-").count(), 12);
 }
+
 #[test]
 fn batches_queries_and_visibility_across_faces() {
     let mut model = Model::default();
@@ -287,6 +279,7 @@ fn batches_queries_and_visibility_across_faces() {
     assert_eq!(model.count("model.faces"), 1);
     assert_eq!(model.count("model.edges"), 1);
     assert_eq!(model.count("sketch.insert_dxf"), 3);
+    assert_eq!(model.count("sketch.finish"), 3);
     assert_eq!(model.count("timeline.group"), 3);
     assert_eq!(model.first("timeline.group")["name"], "P");
     assert_eq!(model.count("browser.visibility"), 1);
@@ -295,7 +288,7 @@ fn batches_queries_and_visibility_across_faces() {
     let start = model
         .commands
         .iter()
-        .position(|(cmd, _)| cmd == "sketch.create")
+        .position(|(cmd, _)| cmd == "sketch.insert_dxf")
         .unwrap();
     assert!(
         model.commands[start..]
@@ -303,25 +296,20 @@ fn batches_queries_and_visibility_across_faces() {
             .all(|(cmd, _)| cmd != "inspect.classify_points")
     );
 }
+
 #[test]
-fn preview_and_commit_agree_on_regular_grid() {
-    let mut preview = Model {
-        preview: true,
-        ..Default::default()
-    };
-    let mut commit = Model::default();
+fn regular_grid_uses_dxf_and_extrude_on_plane() {
+    let mut model = Model::default();
     let v = json!({"faces":[{"body":"A","index":1}],"shape":"circle","clip":"whole","group_timeline":false});
-    let out = apply(&mut preview, v.clone());
-    let full = apply(&mut commit, v);
-    assert_eq!(out["details"], full["details"]);
-    assert_eq!(commit.count("timeline.group"), 0);
-    assert_eq!(preview.count("sketch.insert_dxf"), 0);
-    assert!(preview.count("sketch.pattern.rectangular") > 0);
-    assert_eq!(commit.count("sketch.insert_dxf"), 1);
-    assert_eq!(commit.count("solid.emboss"), 0);
-    assert_eq!(commit.first("solid.extrude")["operation"], "cut");
-    assert_eq!(commit.first("solid.extrude")["distance"], 2.5);
+    let full = apply(&mut model, v);
+    assert_eq!(full["details"][0]["method"], "extrude");
+    assert_eq!(model.count("timeline.group"), 0);
+    assert_eq!(model.count("sketch.insert_dxf"), 1);
+    assert_eq!(model.count("solid.emboss"), 0);
+    assert_eq!(model.first("solid.extrude")["operation"], "cut");
+    assert_eq!(model.first("solid.extrude")["distance"], 3.5);
 }
+
 #[test]
 fn plane_uses_extrude_while_cylinder_keeps_emboss() {
     let mut model = Model {
@@ -346,6 +334,7 @@ fn plane_uses_extrude_while_cylinder_keeps_emboss() {
     assert_eq!(model.first("solid.extrude")["distance"], 2.5);
     assert_eq!(model.first("solid.emboss")["mode"], "deboss");
 }
+
 #[test]
 fn reports_cancellation_and_kernel_failures() {
     let raw = r#"{"faces":[{"body":"b","index":1}]}"#;
@@ -364,6 +353,7 @@ fn reports_cancellation_and_kernel_failures() {
         matches!(execute(&mut model,"apply",raw),Err(Error::CommandFailed(e)) if e.command=="solid.extrude")
     );
 }
+
 #[test]
 fn classification_chunks_at_host_limit() {
     let mut model = Model::default();
