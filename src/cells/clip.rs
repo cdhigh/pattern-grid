@@ -69,7 +69,7 @@ pub(super) fn clean_polygon(
     true
 }
 
-fn ccw(poly: &[Vec2]) -> Cow<'_, [Vec2]> {
+pub(super) fn ccw(poly: &[Vec2]) -> Cow<'_, [Vec2]> {
     if poly_area2(poly) >= 0. {
         Cow::Borrowed(poly)
     } else {
@@ -113,7 +113,7 @@ fn half_planes(
         && !spec.is_fibonacci()
         && !matches!(
             spec.shape,
-            CellShape::Voronoi | CellShape::IceRay | CellShape::Concentric
+            CellShape::Voronoi | CellShape::IceRay | CellShape::Concentric | CellShape::Stripe
         );
     let mut planes = Vec::with_capacity(poly.len());
     for (a, b) in edges2(poly) {
@@ -141,7 +141,8 @@ fn half_planes(
             };
             if y.abs() > 0.985 && py > 1e-3 {
                 // Interlocking tips extend beyond row midlines.
-                let interlock = matches!(spec.shape, CellShape::Hexagon | CellShape::Seigaiha)
+                let interlock = (matches!(spec.shape, CellShape::Seigaiha | CellShape::Diamond)
+                    || (spec.shape == CellShape::Polygon && spec.dot_grid == DotGrid::Hexagonal))
                     && py * 0.5 < nominal.outer_radius - 1e-4;
                 rhs = snap_line(if interlock { py } else { py * 0.5 }, py);
             } else if x.abs() > 0.985 && px > 1e-3 {
@@ -211,6 +212,9 @@ pub fn clip_cells_to_boundary(
 ) -> Vec<CellCandidate> {
     if candidates.is_empty() || outer.len() < 3 {
         return candidates;
+    }
+    if spec.shape == CellShape::Stripe {
+        return super::stripe::clip(candidates, outer, holes, spec, margin, skip_x);
     }
     let whole_seigaiha = spec.shape == CellShape::Seigaiha && spec.clip == CellClip::Whole;
     let seigaiha_expected = if whole_seigaiha {

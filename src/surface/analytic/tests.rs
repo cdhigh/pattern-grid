@@ -333,6 +333,8 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         ("circle", "fibonacci", "cut"),
         ("ice_ray", "hexagonal", "cut"),
         ("concentric", "hexagonal", "cut"),
+        ("stripe", "hexagonal", "cut"),
+        ("stripe", "hexagonal", "raised"),
     ] {
         let p = Params::parse(
             &json!({"faces":[{"body":"full","name":"wall"}],"shape":shape,"dot_grid":dot_grid,"mode":mode})
@@ -388,6 +390,90 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         }
     }
 }
+#[test]
+fn cone_stripes_uses_single_meridian_rib_and_circular_pattern() {
+    let apex = [0., 0., 120.];
+    let axis = [0., 0., -1.];
+    let half_angle_deg = 10_f64;
+    let alpha = half_angle_deg.to_radians();
+    let slope = alpha.tan();
+    // Tapered bottle-cap frustum: z in [0, 20] -> axial distance from apex in [100, 120].
+    let r_top = 100. * slope;
+    let r_bot = 120. * slope;
+    let face = ModelFace {
+        name: "cap_wall".into(),
+        surface_type: "cone".into(),
+        point: [r_bot, 0., 0.],
+        cone: Some(ConeInfo {
+            apex,
+            axis,
+            half_angle_deg,
+        }),
+        ..Default::default()
+    };
+    let edges = vec![
+        ModelEdge {
+            name: "cap_wall|top".into(),
+            start: [r_top, 0., 20.],
+            mid: [-r_top, 0., 20.],
+            end: [r_top, 0., 20.],
+            length: TAU * r_top,
+        },
+        ModelEdge {
+            name: "cap_wall|bot".into(),
+            start: [r_bot, 0., 0.],
+            mid: [-r_bot, 0., 0.],
+            end: [r_bot, 0., 0.],
+            length: TAU * r_bot,
+        },
+    ];
+    let input = FaceInput {
+        body: "cap",
+        face: &face,
+        pick_point: face.point,
+        edges: &edges,
+        all_faces: &[],
+        all_edges: &edges,
+    };
+    for (mode, end_style, expected_kind) in [
+        ("raised", "rounded", CellKind::Slot),
+        ("cut", "square", CellKind::FreePoly),
+    ] {
+        let p = Params::parse(
+            &json!({
+                "faces": [{"body": "cap", "name": "cap_wall"}],
+                "shape": "stripe",
+                "end_style": end_style,
+                "mode": mode,
+                "size": 2.0,
+                "web": 1.5,
+                "depth": 1.0,
+                "margin": 1.5
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut runtime = Classifier;
+        let mut host = Host::new(&mut runtime);
+        let mut ctx = Context {
+            host: &mut host,
+            slices: vec![],
+        };
+        let plan = cone(&mut ctx, &input, &p).unwrap();
+        let ops = plan.ops.unwrap();
+        assert_eq!(ops.len(), 1, "{mode}/{end_style}");
+        assert_eq!(ops[0].cells.len(), 1, "{mode}/{end_style}");
+        assert_eq!(ops[0].cells[0].kind, expected_kind, "{mode}/{end_style}");
+        let pat = ops[0].circular_pattern.expect("expected circular pattern");
+        assert!(
+            pat.count >= 25,
+            "expected dense bottle-cap ribs, got {}",
+            pat.count
+        );
+        assert!((pat.angle_deg - 360.).abs() < 1e-6);
+    }
+}
+
 #[test]
 fn sphere_reference_plans() {
     check(

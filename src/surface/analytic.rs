@@ -36,6 +36,7 @@ pub(super) fn procedural(s: &GridSpec) -> bool {
                 | CellShape::Voronoi
                 | CellShape::IceRay
                 | CellShape::Concentric
+                | CellShape::Stripe
         )
 }
 pub(super) fn scaled_cell(s: &GridSpec, scale: f64) -> CellCandidate {
@@ -377,7 +378,13 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
         };
         let mut raw = rectangular(domain, &spec, p.margin, false);
         raw.retain(|c| {
-            c.center[0].abs() + c.outer_radius <= radius(c.center[1]) * sector.sin() + 1e-3
+            if spec.shape == CellShape::Stripe {
+                c.check_points()
+                    .iter()
+                    .all(|&[u, v]| u.abs() <= radius(v) * sector.sin() + 1e-3)
+            } else {
+                c.center[0].abs() + c.outer_radius <= radius(c.center[1]) * sector.sin() + 1e-3
+            }
         });
         plan.cells = filter_cells_by_classify(ctx, i, domain, &spec, p.max_cells, raw, map, 0.)?;
         return Ok(plan);
@@ -390,6 +397,96 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
     };
     let depth = if convex != p.raised { p.depth } else { 0. };
     let cap = p.multi_cap();
+    if spec.shape == CellShape::Stripe && (spec.angle_deg % 180. + 180.) % 180. < 0.5 {
+        let v_lo_margin = -half_h + p.margin;
+        let v_hi = half_h - p.margin;
+        let min_len = if spec.stripe_end == StripeEnd::Rounded {
+            spec.size - 1e-6
+        } else {
+            0.1
+        };
+        if v_hi - v_lo_margin < min_len {
+            return Ok(plan);
+        }
+        let r_narrow = radius(v_lo_margin);
+        let r_wide = radius(v_hi);
+        let pitch = spec.size + spec.web;
+        let conv_depth = depth * cos;
+        let (count, scale, start_u, pattern_angle, v_lo) = if full {
+            let fit_at = |rr: f64| {
+                rings::Spacing::new(&spec, spec.size * 0.5, pitch, rr, conv_depth, 1.).fit(
+                    TAU * rr,
+                    spec.seamless_wrap,
+                    None,
+                )
+            };
+            if let Some((cnt, sc)) = fit_at(r_narrow) {
+                (cnt.min(cap), sc, 0., 360., v_lo_margin)
+            } else if let Some((cnt, sc)) =
+                fit_at((r_wide * 0.5).max(r_narrow)).or_else(|| fit_at(r_wide))
+            {
+                let cnt = cnt.min(cap);
+                let w_eff = (spec.size * sc).max(0.4);
+                let r_need = (cnt as f64 * (w_eff + spec.web) / TAU).max(if depth > 0. {
+                    conv_depth + 0.5
+                } else {
+                    0.5
+                });
+                let v_lo = v_lo_margin.max((r_need / slope.max(1e-6) - mid) / cos.max(0.1));
+                (cnt, sc, 0., 360., v_lo)
+            } else {
+                return Ok(plan);
+            }
+        } else {
+            let mut r_use = r_narrow;
+            let mut v_lo = v_lo_margin;
+            let mut arc = (span - 2. * (p.margin + spec.size * 0.5) / r_use).max(0.);
+            if arc < pitch / r_use {
+                r_use = (r_wide * 0.5).max(r_narrow);
+                v_lo = v_lo_margin.max((r_use / slope.max(1e-6) - mid) / cos.max(0.1));
+                arc = (span - 2. * (p.margin + spec.size * 0.5) / r_use).max(0.);
+            }
+            if arc <= 1e-4 {
+                return Ok(plan);
+            }
+            let cnt = partial_count(&spec, spec.size * 0.5, r_use, arc, conv_depth).min(cap);
+            let start_u = if cnt > 1 { -arc * 0.5 } else { 0. };
+            let angle = if cnt > 1 { arc.to_degrees() } else { 0. };
+            (cnt, 1., start_u, angle, v_lo)
+        };
+        let rib_width = (spec.size * scale).max(0.4);
+        let rib_len = v_hi - v_lo;
+        let Some(cell) = make_stripe(
+            [0., (v_lo + v_hi) * 0.5],
+            rib_width,
+            rib_len,
+            0.,
+            spec.stripe_end,
+        ) else {
+            return Ok(plan);
+        };
+        let r_min_used = radius(v_lo).max(0.5);
+        let rib_sag = sag(r_min_used, rib_width * 0.5) * cos;
+        let v_dir = norm3(turn(rad, tan, start_u)).unwrap_or(rad);
+        let t_dir = norm3(cross3(axis, v_dir)).unwrap_or(tan);
+        let pt_rib = add3(add3(apex, scale3(axis, mid)), scale3(v_dir, r));
+        ops.push(RingOp {
+            plane: Plane::rounded(
+                add3(pt_rib, scale3(normal(v_dir), offset)),
+                oriented(t_dir, convex),
+                slant(v_dir),
+            ),
+            cells: vec![cell],
+            cut_distance: (offset + r_min_used / cos.max(0.25) * 0.92)
+                .min(offset + p.depth + rib_sag + 0.15),
+            raised_start_offset: (offset - p.depth).max(0.),
+            raised_distance: (p.depth + rib_sag + 1.5)
+                .min(p.depth + r_min_used / cos.max(0.25) * 0.85),
+            circular_pattern: pattern(apex, axis, count, pattern_angle),
+            ..Default::default()
+        });
+        return Ok(plan);
+    }
     if procedural(&spec) {
         let count = if full {
             (TAU * r_max / ((spec.size + spec.web) * 3.2).max(12.))

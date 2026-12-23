@@ -24,8 +24,16 @@ pub(in crate::surface) fn torus(ctx: &mut Context, i: &FaceInput, p: &Params) ->
     if p.straight {
         plan.cells = generate_cells(domain, &spec, p.margin);
         plan.cells.retain(|c| {
-            let d = len2(c.center);
-            d - c.outer_radius >= major - r + p.margin && d + c.outer_radius <= major + r - p.margin
+            if spec.shape == CellShape::Stripe {
+                c.check_points().iter().all(|&q| {
+                    let d = len2(q);
+                    d >= major - r + p.margin && d <= major + r - p.margin
+                })
+            } else {
+                let d = len2(c.center);
+                d - c.outer_radius >= major - r + p.margin
+                    && d + c.outer_radius <= major + r - p.margin
+            }
         });
         return Ok(plan);
     }
@@ -125,8 +133,14 @@ pub(in crate::surface) fn torus(ctx: &mut Context, i: &FaceInput, p: &Params) ->
                 seed: spec.seed.wrapping_add(k as i32 * 29),
                 ..spec
             };
-            let mut cells = generate_cells(centered(w, h), &s, margin.max(spec.web * 0.4));
-            cells.retain(|c| within(c, w, h));
+            let patch_margin = margin.max(spec.web * 0.4);
+            let mut cells = if s.shape == CellShape::Stripe {
+                rectangular(centered(w, h), &s, patch_margin, false)
+            } else {
+                let mut cells = generate_cells(centered(w, h), &s, patch_margin);
+                cells.retain(|c| within(c, w, h));
+                cells
+            };
             if cells.is_empty() {
                 continue;
             }

@@ -30,7 +30,10 @@ foreach ($name in $baseline.Keys) {
     $ref = $baseline[$name]
     $parameters = @{faces=@(@{body="Body1"; name="F1:+z"}); shape=$name; size=6; depth=2}
     $design = "box.sc"
-    if ($name -eq "cylinder") {
+    if ($name -eq "octagon") {
+        $parameters.shape = "polygon"
+        $parameters.sides = 8
+    } elseif ($name -eq "cylinder") {
         $design = "cyl.sc"
         $parameters.faces[0].name = "F1:side"
         $parameters.shape = "circle"

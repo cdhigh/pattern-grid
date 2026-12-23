@@ -142,7 +142,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
     if p.straight {
         let mut raw = generate_cells(domain, &spec, p.margin);
         raw.retain(|c| {
-            if spherical_cut {
+            if spherical_cut || spec.shape == CellShape::Stripe {
                 c.check_points()
                     .iter()
                     .all(|&q| len2(q) + p.margin <= safe + 1e-8)
@@ -215,7 +215,12 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 seed: spec.seed.wrapping_add(k as i32 * 31),
                 ..spec
             };
-            let mut cells = generate_cells(centered(half, half), &s, margin.max(s.web * 0.5));
+            let patch_margin = margin.max(s.web * 0.5);
+            let mut cells = if s.shape == CellShape::Stripe {
+                rectangular(centered(half, half), &s, patch_margin, false)
+            } else {
+                generate_cells(centered(half, half), &s, patch_margin)
+            };
             let whole_seigaiha = s.shape == CellShape::Seigaiha && s.clip == CellClip::Whole;
             let seigaiha_expected = if whole_seigaiha {
                 seigaiha_fan_count(&cells)
@@ -223,9 +228,9 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 0
             };
             if full {
-                // Concentric generation already fits the entire outer circle inside the
-                // patch. A bounding circle around one sector can extend past it.
-                if s.shape != CellShape::Concentric {
+                // Concentric and Stripe generation already fit inside the patch.
+                // A bounding circle around one sector or long stripe can extend past it.
+                if !matches!(s.shape, CellShape::Concentric | CellShape::Stripe) {
                     cells.retain(|c| within(c, half, half));
                 }
             } else {

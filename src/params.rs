@@ -35,7 +35,7 @@ impl Params {
             "raised" => true,
             _ => return Err(invalid("mode", "must be \"cut\" or \"raised\"")),
         };
-        let shape_name = choice("shape", "hexagon");
+        let shape_name = choice("shape", "polygon");
         let shape = serde_json::from_value(Value::from(shape_name))
             .map_err(|_| invalid("shape", format!("unsupported shape \"{shape_name}\"")))?;
         let dot_grid = match choice("dot_grid", "hexagonal") {
@@ -84,8 +84,15 @@ impl Params {
                 ))
             }
         };
-        let sides = js_round(num("sides", 8., 3., 16.)?) as usize;
+        let sides = js_round(num("sides", 6., 3., 16.)?) as usize;
         let slot_ratio = num("slot_ratio", 2.5, 1.2, 8.)?;
+        let stripe_end = match choice("end_style", "rounded") {
+            "rounded" => StripeEnd::Rounded,
+            "square" => StripeEnd::Square,
+            _ => {
+                return Err(invalid("end_style", "must be \"rounded\" or \"square\""));
+            }
+        };
         let rings = js_round(num("rings", 3., 2., 6.)?) as usize;
         let size = num("size", 6., 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
@@ -105,7 +112,7 @@ impl Params {
                 ));
             }
         }
-        let depth = num("depth", 3., 0.05, 500.)?;
+        let depth = num("depth", 2.5, 0.05, 500.)?;
         let margin = num("margin", 1.5, 0., 200.)?;
         let angle_deg = num("angle", 0., -360., 360.)?;
         let straight = match choice("projection", "conformal") {
@@ -139,6 +146,7 @@ impl Params {
             dot_grid,
             sides,
             slot_ratio,
+            stripe_end,
             rings,
             seed,
             irregularity,

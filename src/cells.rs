@@ -8,23 +8,26 @@ mod concentric;
 mod fibonacci;
 mod procedural;
 mod seigaiha;
+mod stripe;
 pub use clip::clip_cells_to_boundary;
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
 pub(crate) use seigaiha::{
     fan_band_count as seigaiha_fan_count, retain_whole_fans as retain_whole_seigaiha_fans,
 };
+pub(crate) use stripe::make_stripe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CellShape {
     #[default]
-    Hexagon,
+    Polygon,
     Square,
+    Diamond,
     Triangle,
     Circle,
     Concentric,
-    Polygon,
     Slot,
+    Stripe,
     Quatrefoil,
     Seigaiha,
     Kumiko,
@@ -49,6 +52,14 @@ pub enum CellClip {
     Free,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StripeEnd {
+    #[default]
+    Rounded,
+    Square,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GridSpec {
     pub shape: CellShape,
@@ -59,6 +70,7 @@ pub struct GridSpec {
     pub dot_grid: DotGrid,
     pub sides: usize,
     pub slot_ratio: f64,
+    pub stripe_end: StripeEnd,
     pub rings: usize,
     pub spokes: usize,
     pub ring_spacing: f64,
@@ -72,14 +84,15 @@ pub struct GridSpec {
 impl Default for GridSpec {
     fn default() -> Self {
         Self {
-            shape: CellShape::Hexagon,
+            shape: CellShape::Polygon,
             clip: CellClip::Snap,
             size: 6.,
             web: 1.5,
             angle_deg: 0.,
             dot_grid: DotGrid::Hexagonal,
-            sides: 8,
+            sides: 6,
             slot_ratio: 2.5,
+            stripe_end: StripeEnd::Rounded,
             rings: 3,
             spokes: 8,
             ring_spacing: 6.,
@@ -291,6 +304,16 @@ pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> 
             cell.check_points = slot_check_points(center, size, cell.slot_half_len, angle_deg);
             cell.outer_radius = length * 0.5;
         }
+        Stripe => {
+            if let Some(stripe) = make_stripe(center, size, size * 2., angle_deg, spec.stripe_end) {
+                return stripe;
+            }
+        }
+        Diamond => {
+            cell.sides = 4;
+            cell.outer_radius = size * FRAC_1_SQRT_2;
+            cell.vertices = regular_poly_vertices(center, size, 4, cell.angle_deg);
+        }
         Quatrefoil => {
             cell.kind = CellKind::Quatrefoil;
             cell.check_points = quatrefoil_check_points(center, size, angle_deg);
@@ -302,7 +325,7 @@ pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> 
                 cell.outer_radius = size;
             } else {
                 cell.sides = match shape {
-                    Hexagon | Kagome => 6,
+                    Kagome => 6,
                     Square => 4,
                     _ => spec.sides.clamp(3, 16),
                 };
@@ -346,8 +369,14 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
     let stagger = if hex { 0.5 } else { 0. };
     let h = p * (3_f64.sqrt() / 2.);
     let (pitch_x, pitch_y, stagger, outer_radius) = match shape {
-        Hexagon => (p, h, 0.5, size * 0.5 / (PI / 6.).cos()),
+        Polygon => (
+            p,
+            if hex { h } else { p },
+            stagger,
+            size * 0.5 / (PI / spec.sides.clamp(3, 16) as f64).cos(),
+        ),
         Square => (p, p, 0., size * 0.5 * SQRT_2),
+        Diamond => (p * SQRT_2, p * FRAC_1_SQRT_2, 0.5, size * FRAC_1_SQRT_2),
         Triangle | Kumiko => (3_f64.sqrt() * p, 1.5 * p, 0.5, size),
         Kagome => (
             2. * p,
@@ -359,6 +388,7 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
             let length = size * spec.slot_ratio.max(1.2);
             (length + web, p, stagger, length * 0.5)
         }
+        Stripe => (p, p, 0., size * 0.5),
         Quatrefoil if hex => {
             let step = size / 4. + (size / 2. + web) / SQRT_2;
             (2. * step, step, 0.5, size * 0.5)
@@ -534,6 +564,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     }
     match spec.shape {
         Concentric => return concentric::generate(domain, spec, margin),
+        Stripe => return stripe::generate(domain, spec, margin),
         Voronoi => return procedural::voronoi(domain, spec, margin),
         IceRay => return procedural::ice_ray(domain, spec, margin),
         _ => {}
@@ -561,14 +592,16 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         if scale < 1. {
             grid.size = (grid.size * scale).max(0.4);
         }
-        if matches!(spec.shape, Hexagon | Kagome)
+        if spec.shape == Kagome
             || paired
-            || (spec.shape == Circle && spec.dot_grid == DotGrid::Hexagonal)
+            || (matches!(spec.shape, Circle | Polygon) && spec.dot_grid == DotGrid::Hexagonal)
         {
             pitch_y = pitch_x * (3_f64.sqrt() / 2.);
         } else if spec.shape == Seigaiha {
             pitch_y = pitch_x * 0.25;
-        } else if spec.shape == Quatrefoil && spec.dot_grid == DotGrid::Hexagonal {
+        } else if spec.shape == Diamond
+            || (spec.shape == Quatrefoil && spec.dot_grid == DotGrid::Hexagonal)
+        {
             pitch_y = pitch_x * 0.5;
         }
     }
@@ -576,8 +609,8 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     let mut phase_y = 0.;
     if !spec.center_origin && aligned(90.) {
         let half_v = match spec.shape {
-            Hexagon => grid.size * 0.5 / (PI / 6.).cos(),
             Triangle | Kumiko => grid.size,
+            Diamond => grid.size * FRAC_1_SQRT_2,
             Kagome => (pitch_y - grid.web).max(0.2) * 0.5,
             Seigaiha => (pitch_x * 0.5 - grid.web).max(0.2) * 0.5,
             Polygon => grid.size * 0.5 / (PI / grid.sides.clamp(3, 16) as f64).cos(),
@@ -775,15 +808,15 @@ mod tests {
         // Counts and weighted geometry from ts_src for a 62 x 26 mm face
         // with a clockwise square opening. Order affects sketch grouping.
         let reference = [
-            (Circle, 42, 42, 13770.33736),
-            (Square, 50, 24, 14216.46611),
-            (Hexagon, 48, 42, 27701.50141),
-            (Slot, 23, 13, 4002.86046),
-            (Quatrefoil, 22, 18, 1496.48519),
-            (Triangle, 38, 27, 18970.51101),
-            (Kumiko, 92, 56, 31903.97316),
-            (Polygon, 42, 42, 26488.78566),
-            (Voronoi, 27, 27, 15785.55126),
+            (Circle, 6, 42, 42, 13770.33736),
+            (Square, 6, 50, 24, 14216.46611),
+            (Polygon, 6, 48, 42, 27701.50141),
+            (Slot, 6, 23, 13, 4002.86046),
+            (Quatrefoil, 6, 22, 18, 1496.48519),
+            (Triangle, 6, 38, 27, 18970.51101),
+            (Kumiko, 6, 92, 56, 31903.97316),
+            (Polygon, 8, 42, 42, 26488.78566),
+            (Voronoi, 6, 27, 27, 15785.55126),
         ];
         let d = Domain2D {
             u_min: -31.,
@@ -793,16 +826,17 @@ mod tests {
         };
         let boundary = [[-31., -14.], [31., -14.], [31., 12.], [-31., 12.]];
         let holes = [vec![[2., 2.], [2., -2.], [-2., -2.], [-2., 2.]]];
-        for (shape, generated, kept, expected) in reference {
+        for (shape, sides, generated, kept, expected) in reference {
             let spec = GridSpec {
                 shape,
+                sides,
                 seed: -1727182528,
                 ..Default::default()
             };
             let raw = generate_cells(d, &spec, 1.2);
-            assert_eq!(raw.len(), generated, "{shape:?}");
+            assert_eq!(raw.len(), generated, "{shape:?}({sides})");
             let result = clip_cells_to_boundary(raw, &boundary, &holes, &spec, 1.2, false);
-            assert_eq!(result.len(), kept, "{shape:?}");
+            assert_eq!(result.len(), kept, "{shape:?}({sides})");
             let sum: f64 = result
                 .iter()
                 .enumerate()
@@ -814,7 +848,7 @@ mod tests {
                             + poly_area2(&c.vertices))
                 })
                 .sum();
-            assert!((sum - expected).abs() < 1e-5, "{shape:?}: {sum}");
+            assert!((sum - expected).abs() < 1e-5, "{shape:?}({sides}): {sum}");
         }
     }
 
@@ -859,7 +893,8 @@ mod tests {
             [d.u_min, d.v_max],
         ];
         for shape in [
-            Kumiko, Kagome, Seigaiha, Triangle, Hexagon, Square, Circle, Polygon, Slot, Quatrefoil,
+            Kumiko, Kagome, Seigaiha, Triangle, Polygon, Square, Diamond, Circle, Slot, Stripe,
+            Quatrefoil,
         ] {
             for angle_deg in [0., 180.] {
                 let spec = GridSpec {
@@ -1166,5 +1201,53 @@ mod tests {
                 assert!(point_in_poly2(&outer, p) && dist_to_poly_edges2(&outer, p) >= 0.999);
             }
         }
+    }
+
+    #[test]
+    fn diamond_maintains_exact_diagonal_web_and_zero_angle_tips() {
+        let spec = GridSpec {
+            shape: CellShape::Diamond,
+            size: 4.,
+            web: 1.5,
+            ..Default::default()
+        };
+        let d = Domain2D {
+            u_min: -30.,
+            u_max: 30.,
+            v_min: -30.,
+            v_max: 30.,
+        };
+        let cells = generate_cells(d, &spec, 1.);
+        let center = cells
+            .iter()
+            .min_by(|a, b| len2(a.center).total_cmp(&len2(b.center)))
+            .expect("center diamond");
+        let tip = spec.size * FRAC_1_SQRT_2;
+        assert_eq!(center.vertices.len(), 4);
+        assert!(
+            (center.vertices[0][0] - center.center[0] - tip).abs() < 1e-9
+                && (center.vertices[0][1] - center.center[1]).abs() < 1e-9
+        );
+        // Diagonal neighbor at (+step, +step) has parallel facing edge at exact distance `web`.
+        let step = (spec.size + spec.web) * FRAC_1_SQRT_2;
+        let neighbor = cells
+            .iter()
+            .find(|c| {
+                (c.center[0] - (center.center[0] + step)).abs() < 1e-6
+                    && (c.center[1] - (center.center[1] + step)).abs() < 1e-6
+            })
+            .expect("diagonal neighbor");
+        let n = [FRAC_1_SQRT_2, FRAC_1_SQRT_2];
+        let max_c = center
+            .vertices
+            .iter()
+            .map(|&v| dot2(v, n))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_nb = neighbor
+            .vertices
+            .iter()
+            .map(|&v| dot2(v, n))
+            .fold(f64::INFINITY, f64::min);
+        assert!((min_nb - max_c - spec.web).abs() < 1e-9);
     }
 }

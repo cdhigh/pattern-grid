@@ -161,13 +161,33 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     )
     .unwrap();
     assert_eq!(seigaiha.grid.clip, crate::cells::CellClip::Whole);
-    let hex = crate::params::Params::parse(
-        &json!({"faces":[{"body":"A","index":1}],"shape":"hexagon"}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(hex.grid.clip, crate::cells::CellClip::Snap);
-    assert_eq!(hex.depth, 3.);
-    assert_eq!(props["depth"]["default"], 3);
+    for item in props["end_style"]["oneOf"].as_array().unwrap() {
+        let end_style = item["const"].as_str().unwrap();
+        let raw = json!({"faces":[{"body":"A","index":1}],"shape":"stripe","end_style":end_style})
+            .to_string();
+        assert!(
+            crate::params::Params::parse(&raw).is_ok(),
+            "end_style {end_style}"
+        );
+    }
+    let default =
+        crate::params::Params::parse(&json!({"faces":[{"body":"A","index":1}]}).to_string())
+            .unwrap();
+    assert_eq!(default.grid.shape, crate::cells::CellShape::Polygon);
+    assert_eq!(default.grid.sides, 6);
+    assert_eq!(default.grid.dot_grid, crate::cells::DotGrid::Hexagonal);
+    assert_eq!(default.grid.clip, crate::cells::CellClip::Snap);
+    assert_eq!(default.depth, 2.5);
+    assert_eq!(props["shape"]["default"], "polygon");
+    assert_eq!(props["shape"]["oneOf"][0]["const"], "polygon");
+    assert_eq!(props["sides"]["default"], 6);
+    assert_eq!(props["depth"]["default"], 2.5);
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"hexagon"}).to_string(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -307,7 +327,7 @@ fn regular_grid_uses_dxf_and_extrude_on_plane() {
     assert_eq!(model.count("sketch.insert_dxf"), 1);
     assert_eq!(model.count("solid.emboss"), 0);
     assert_eq!(model.first("solid.extrude")["operation"], "cut");
-    assert_eq!(model.first("solid.extrude")["distance"], 3.5);
+    assert_eq!(model.first("solid.extrude")["distance"], 3.0);
 }
 
 #[test]
@@ -333,6 +353,59 @@ fn plane_uses_extrude_while_cylinder_keeps_emboss() {
     assert_eq!(model.first("solid.extrude")["operation"], "cut");
     assert_eq!(model.first("solid.extrude")["distance"], 2.5);
     assert_eq!(model.first("solid.emboss")["mode"], "deboss");
+}
+
+#[test]
+fn stripe_respects_end_style_and_wraps_cylinder_seamlessly() {
+    for (end_style, expect_arcs) in [("rounded", true), ("square", false)] {
+        let mut model = Model {
+            mixed: true,
+            ..Default::default()
+        };
+        let out = apply(
+            &mut model,
+            json!({
+                "faces": [{"body": "A", "name": "wall"}],
+                "shape": "stripe",
+                "end_style": end_style,
+                "mode": "raised",
+                "size": 2.0,
+                "web": 1.5,
+                "depth": 1.0,
+                "margin": 1.5
+            }),
+        );
+        assert_eq!(out["details"][0]["method"], "emboss", "{end_style}");
+        assert_eq!(out["details"][0]["wrapped_360"], true, "{end_style}");
+        assert!(out["total_cells"].as_u64().unwrap() >= 15, "{end_style}");
+        let dxf = model.first("sketch.insert_dxf")["text"].as_str().unwrap();
+        assert_eq!(dxf.contains("\n42\n"), expect_arcs, "{end_style}");
+        assert_eq!(model.first("solid.emboss")["mode"], "emboss");
+    }
+}
+
+#[test]
+fn diamond_knurling_wraps_cylinder_seamlessly() {
+    let mut model = Model {
+        mixed: true,
+        ..Default::default()
+    };
+    let out = apply(
+        &mut model,
+        json!({
+            "faces": [{"body": "A", "name": "wall"}],
+            "shape": "diamond",
+            "mode": "raised",
+            "size": 3.0,
+            "web": 1.0,
+            "depth": 0.8,
+            "margin": 1.5
+        }),
+    );
+    assert_eq!(out["details"][0]["method"], "emboss");
+    assert_eq!(out["details"][0]["wrapped_360"], true);
+    assert!(out["total_cells"].as_u64().unwrap() >= 20);
+    assert_eq!(model.first("solid.emboss")["mode"], "emboss");
 }
 
 #[test]

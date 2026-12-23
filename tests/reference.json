@@ -1,5 +1,5 @@
 {
-  "hexagon": {
+  "polygon": {
     "volume": 3566.491130000001,
     "faces": 152,
     "edges": 384,
@@ -23,7 +23,7 @@
     "edges": 312,
     "cells": 25
   },
-  "polygon": {
+  "octagon": {
     "volume": 3619.0649226848404,
     "faces": 196,
     "edges": 516,
