@@ -8,8 +8,19 @@ struct Model {
     mixed: bool,
     cancel: bool,
     fail: bool,
+    preview: bool,
+    storage: Value,
+    next_group: u64,
+    timeline: Vec<Value>,
+    folders: Vec<Value>,
+    marker: Option<usize>,
     commands: Vec<(String, Value)>,
     events: usize,
+    opened_forms: Vec<(String, Value)>,
+    panel_data: Vec<(String, Vec<PanelDatum>)>,
+    panel_clears: usize,
+    panel_visibility: Vec<(String, bool)>,
+    listener_mode: bool,
 }
 impl Model {
     fn count(&self, command: &str) -> usize {
@@ -36,6 +47,33 @@ impl Runtime for Model {
     }
     fn progress(&mut self, _: f32, _: &str) {
         self.events += 1
+    }
+    fn open_form(&mut self, entry: &str, params: &str) -> Result<()> {
+        let v: Value = serde_json::from_str(params).unwrap();
+        self.opened_forms.push((entry.into(), v));
+        Ok(())
+    }
+    fn ui_set_data(&mut self, panel: &str, updates: &[PanelDatum]) -> Result<()> {
+        self.panel_data.push((panel.into(), updates.to_vec()));
+        Ok(())
+    }
+    fn ui_clear_data(&mut self, _panel: &str) -> Result<()> {
+        if self.listener_mode {
+            return Err(Error::PermissionDenied(
+                "ui.clear-data from listener".into(),
+            ));
+        }
+        self.panel_clears += 1;
+        Ok(())
+    }
+    fn ui_show_panel(&mut self, panel: &str, visible: bool) -> Result<()> {
+        if self.listener_mode {
+            return Err(Error::PermissionDenied(
+                "ui.show-panel from listener".into(),
+            ));
+        }
+        self.panel_visibility.push((panel.into(), visible));
+        Ok(())
     }
     fn run(&mut self, cmd: &str, args: &str) -> Result<String> {
         let v: Value = serde_json::from_str(args).unwrap();
@@ -96,15 +134,97 @@ impl Runtime for Model {
             "sketch.insert_dxf" => {
                 assert!(v.get("path").is_none(), "inline DXF must not send path");
                 assert!(v["text"].is_string());
-                let id = self.commands.len();
+                let id = self.commands.len() as u64;
                 let created = v.get("plane").is_some().then_some(id);
+                if created.is_some() {
+                    let pos = self.marker.unwrap_or(self.timeline.len());
+                    self.timeline.insert(
+                        pos,
+                        json!({"id": id, "name": format!("Sketch{id}"), "type": "Sketch"}),
+                    );
+                    if let Some(m) = self.marker.as_mut() {
+                        *m += 1;
+                    }
+                }
                 json!({"sketch":id,"created_sketch":created})
             }
             "solid.emboss" | "solid.extrude" if self.fail => json!({"error":"invalid solid"}),
             "solid.emboss" | "solid.extrude" => {
-                json!({"feature":self.commands.len(),"name":"feature"})
+                let id = self.commands.len() as u64;
+                let pos = self.marker.unwrap_or(self.timeline.len());
+                self.timeline.insert(
+                    pos,
+                    json!({"id": id, "name": format!("F{id}"), "type": cmd}),
+                );
+                if let Some(m) = self.marker.as_mut() {
+                    *m += 1;
+                }
+                json!({"feature":id,"name":"feature"})
             }
-            "sketch.finish" | "browser.visibility" | "timeline.group" => json!({}),
+            "timeline.group" => {
+                self.next_group += 1;
+                let gid = self.next_group;
+                self.folders
+                    .push(json!({"id": gid, "name": v["name"], "features": v["features"]}));
+                json!({"group": gid, "name": v["name"]})
+            }
+            "plugin.preview" => json!({"preview": self.preview}),
+            "storage.get" => json!({"document": self.storage}),
+            "storage.set" => {
+                self.storage = v["document"].clone();
+                json!({"plugin": "pattern-grid", "format": 1, "bytes": 0})
+            }
+            "document.inspect" => {
+                let m = self.marker.unwrap_or(self.timeline.len());
+                json!({
+                    "marker": m,
+                    "timeline": self.timeline,
+                    "timeline_folders": self.folders
+                })
+            }
+            "timeline.roll_to" => {
+                let pos = v["position"].as_u64().unwrap() as usize;
+                self.marker = if pos >= self.timeline.len() {
+                    None
+                } else {
+                    Some(pos)
+                };
+                json!({"marker": self.marker.unwrap_or(self.timeline.len())})
+            }
+            "timeline.roll_to_end" => {
+                self.marker = None;
+                json!({"marker": self.timeline.len()})
+            }
+            "timeline.delete" => {
+                let mut drop_feats: Vec<u64> = v
+                    .get("features")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default();
+                let drop_groups: Vec<u64> = v
+                    .get("groups")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default();
+                for g in &self.folders {
+                    if drop_groups.contains(&g["id"].as_u64().unwrap())
+                        && let Some(fs) = g["features"].as_array()
+                    {
+                        drop_feats.extend(fs.iter().filter_map(Value::as_u64));
+                    }
+                }
+                self.folders
+                    .retain(|g| !drop_groups.contains(&g["id"].as_u64().unwrap()));
+                self.timeline
+                    .retain(|f| !drop_feats.contains(&f["id"].as_u64().unwrap()));
+                if let Some(m) = self.marker.as_mut()
+                    && *m > self.timeline.len()
+                {
+                    *m = self.timeline.len();
+                }
+                json!({"deleted": drop_feats})
+            }
+            "sketch.finish" | "browser.visibility" | "select.set" => json!({}),
             _ => panic!("unexpected command {cmd}"),
         };
         Ok(result.to_string())
@@ -139,15 +259,17 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert!(commands.contains(&"sketch.insert_dxf"));
-    assert!(!commands.contains(&"plugin.preview"));
+    assert!(commands.contains(&"plugin.preview"));
+    assert!(commands.contains(&"storage.get"));
+    assert!(commands.contains(&"storage.set"));
     assert!(!commands.contains(&"sketch.create"));
-    let props = &manifest["runtime"]["entries"][0]["input_schema"]["properties"];
-    for item in props["shape"]["oneOf"].as_array().unwrap() {
+    let defs = &manifest["$defs"];
+    for item in defs["shape"]["oneOf"].as_array().unwrap() {
         let shape = item["const"].as_str().unwrap();
         let raw = json!({"faces":[{"body":"A","index":1}],"shape":shape}).to_string();
         assert!(crate::params::Params::parse(&raw).is_ok(), "shape {shape}");
     }
-    for item in props["dot_grid"]["oneOf"].as_array().unwrap() {
+    for item in defs["dot_grid"]["oneOf"].as_array().unwrap() {
         let layout = item["const"].as_str().unwrap();
         let raw = json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":layout})
             .to_string();
@@ -161,7 +283,7 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     )
     .unwrap();
     assert_eq!(seigaiha.grid.clip, crate::cells::CellClip::Whole);
-    for item in props["end_style"]["oneOf"].as_array().unwrap() {
+    for item in defs["end_style"]["oneOf"].as_array().unwrap() {
         let end_style = item["const"].as_str().unwrap();
         let raw = json!({"faces":[{"body":"A","index":1}],"shape":"stripe","end_style":end_style})
             .to_string();
@@ -178,16 +300,51 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     assert_eq!(default.grid.dot_grid, crate::cells::DotGrid::Hexagonal);
     assert_eq!(default.grid.clip, crate::cells::CellClip::Snap);
     assert_eq!(default.depth, 2.5);
-    assert_eq!(props["shape"]["default"], "polygon");
-    assert_eq!(props["shape"]["oneOf"][0]["const"], "polygon");
-    assert_eq!(props["sides"]["default"], 6);
-    assert_eq!(props["depth"]["default"], 2.5);
+    assert_eq!(defs["shape"]["default"], "polygon");
+    assert_eq!(defs["shape"]["oneOf"][0]["const"], "polygon");
+    assert_eq!(defs["sides"]["default"], 6);
+    assert_eq!(defs["depth"]["default"], 2.5);
+    assert_eq!(defs["group_timeline"]["title"], "Group as PG");
+    assert_eq!(
+        manifest["runtime"]["ui"]["panels"][0]["initially_visible"],
+        false
+    );
     assert!(
         crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"hexagon"}).to_string(),
         )
         .is_err()
     );
+    // Verify Rust ui-provider::describe() matches plugin.json runtime.ui exactly.
+    let ui_decl = crate::panel_declarations();
+    let ui_json = &manifest["runtime"]["ui"];
+    assert_eq!(
+        ui_decl.ui_version,
+        ui_json["ui_version"].as_u64().unwrap() as u32
+    );
+    assert_eq!(ui_decl.panels.len(), 1);
+    assert_eq!(
+        ui_decl.panels[0].id,
+        ui_json["panels"][0]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        ui_decl.panels[0].title,
+        ui_json["panels"][0]["title"].as_str().unwrap()
+    );
+    assert_eq!(
+        ui_decl.panels[0].layout.nodes.len(),
+        ui_json["panels"][0]["layout"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
+    for entry in manifest["runtime"]["entries"].as_array().unwrap() {
+        assert!(
+            entry.get("label").is_none(),
+            "command entries must put labels on slots/title, not entry.label"
+        );
+        assert!(entry.get("extensions").is_none());
+    }
 }
 
 #[test]
@@ -301,7 +458,7 @@ fn batches_queries_and_visibility_across_faces() {
     assert_eq!(model.count("sketch.insert_dxf"), 3);
     assert_eq!(model.count("sketch.finish"), 3);
     assert_eq!(model.count("timeline.group"), 3);
-    assert_eq!(model.first("timeline.group")["name"], "P");
+    assert_eq!(model.first("timeline.group")["name"], "PG");
     assert_eq!(model.count("browser.visibility"), 1);
     assert_eq!(model.first("solid.extrude")["operation"], "join");
     assert_eq!(model.first("solid.extrude")["distance"], 2.25);
@@ -463,4 +620,167 @@ fn dense_grid_uses_nearest_valid_centers_beyond_old_probe_limit() {
             }));
         }
     }
+}
+
+#[test]
+fn preview_skips_storage_and_panel_visibility() {
+    let mut model = Model {
+        preview: true,
+        ..Default::default()
+    };
+    let out = apply(
+        &mut model,
+        json!({"faces":[{"body":"A","index":1}],"shape":"circle","size":6,"depth":2}),
+    );
+    assert!(out.get("id").is_none());
+    assert_eq!(model.count("storage.set"), 0);
+    assert!(model.panel_visibility.is_empty());
+    assert!(model.panel_data.is_empty());
+}
+
+#[test]
+fn edit_update_inplace_rebuild_refresh_and_remove_lifecycle() {
+    let mut model = Model::default();
+    // Base feature before our pattern.
+    model
+        .timeline
+        .push(json!({"id": 1, "name": "Box1", "type": "Box"}));
+
+    // 1. Apply creates PG1 and persists storage without auto-opening the docked panel.
+    let created = apply(
+        &mut model,
+        json!({"faces":[{"body":"A","name":"top"}],"shape":"polygon","sides":6,"size":6,"depth":2}),
+    );
+    let op_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(op_id, "pg-1");
+    assert_eq!(model.first("timeline.group")["name"], "PG");
+    assert!(model.panel_visibility.is_empty());
+    assert_eq!(model.storage["ops"].as_array().unwrap().len(), 1);
+
+    // Add a downstream feature after PG1 to verify in-place rollback + restore.
+    model
+        .timeline
+        .push(json!({"id": 999, "name": "Fillet1", "type": "Fillet"}));
+    assert_eq!(model.timeline.len(), 4); // Box1, Sketch, Extrude, Fillet1
+
+    // 2. Single-clicking a row highlights its target face(s) in the 3D viewport.
+    let select_reply = execute(&mut model, "select", &json!({"row": op_id}).to_string()).unwrap();
+    assert!(select_reply.contains("\"selected\":1"));
+    assert_eq!(model.count("select.set"), 1);
+    assert_eq!(model.first("select.set")["items"][0]["type"], "face");
+    assert_eq!(model.first("select.set")["items"][0]["body"], "A");
+
+    // 3. Panel Edit opens prefilled `update` form with live face picks pre-selected.
+    let edit_reply = execute(&mut model, "edit", &json!({"row": op_id}).to_string()).unwrap();
+    assert!(edit_reply.contains("\"ok\":true"));
+    let (form_entry, prefill) = model.opened_forms.last().unwrap().clone();
+    assert_eq!(form_entry, "update");
+    assert_eq!(prefill["_op_id"], "pg-1");
+    assert_eq!(prefill["shape"], "polygon");
+    let prefilled_faces = prefill["faces"].as_array().unwrap();
+    assert_eq!(prefilled_faces.len(), 1);
+    assert_eq!(prefilled_faces[0]["type"], "face");
+    assert_eq!(prefilled_faces[0]["body"], "A");
+    assert_eq!(prefilled_faces[0]["index"], 1);
+    assert_eq!(prefilled_faces[0]["point"], json!([20.0, 15.0, 4.0]));
+    assert_eq!(prefill["_prefilled_faces"].as_array().unwrap().len(), 1);
+
+    // 3. Submit updated params: rolls back to index 1, deletes old PG1, rebuilds in place, restores end.
+    let mut next_params = prefill.clone();
+    next_params["shape"] = json!("square");
+    next_params["size"] = json!(8.0);
+    next_params["depth"] = json!(3.5);
+    let updated: Value =
+        serde_json::from_str(&execute(&mut model, "update", &next_params.to_string()).unwrap())
+            .unwrap();
+    assert_eq!(updated["id"], "pg-1");
+    assert_eq!(model.count("timeline.roll_to"), 1);
+    assert_eq!(model.first("timeline.roll_to")["position"], 1);
+    assert_eq!(model.count("timeline.roll_to_end"), 1);
+    assert_eq!(model.count("timeline.delete"), 1);
+    // Downstream Fillet1 stays at the end, after the rebuilt PG1 features.
+    assert_eq!(model.timeline[0]["id"], 1);
+    assert_eq!(model.timeline.last().unwrap()["id"], 999);
+    assert_eq!(model.storage["ops"][0]["params"]["shape"], "square");
+    assert_eq!(model.storage["ops"][0]["params"]["depth"], 3.5);
+
+    // 4. Listener refresh updates panel without calling forbidden clear_data / show_panel.
+    model.listener_mode = true;
+    let listener_out = execute(
+        &mut model,
+        "refresh",
+        &json!({"design":{"document_id":"d1","revision":"r2"}}).to_string(),
+    )
+    .unwrap();
+    assert!(listener_out.contains("\"patterns\":1"));
+    model.listener_mode = false;
+
+    // 5. Manage explicitly opens the panel with stored items.
+    let manage_out = execute(&mut model, "manage", "{}").unwrap();
+    assert!(manage_out.contains("\"patterns\":1"));
+    assert_eq!(
+        model.panel_visibility.last(),
+        Some(&("patterns".into(), true))
+    );
+
+    // 6. Rebuild re-runs stored op in place.
+    let rebuilt: Value = serde_json::from_str(
+        &execute(&mut model, "rebuild", &json!({"row": "pg-1"}).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rebuilt["id"], "pg-1");
+    assert_eq!(model.timeline.last().unwrap()["id"], 999);
+
+    // 7. Remove deletes PG1 features and clears storage without unexpectedly toggling panel visibility.
+    let vis_before_remove = model.panel_visibility.len();
+    let removed: Value = serde_json::from_str(
+        &execute(&mut model, "remove", &json!({"row": "pg-1"}).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(removed["remaining"], 0);
+    assert_eq!(model.storage["ops"].as_array().unwrap().len(), 0);
+    assert_eq!(model.panel_visibility.len(), vis_before_remove);
+    assert_eq!(model.timeline.len(), 2); // Only Box1 and Fillet1 remain.
+}
+
+#[test]
+fn update_face_resolution_keeps_persistent_name_and_allows_replacement() {
+    let op = crate::store::PatternOp {
+        id: "pg-1".into(),
+        name: "PG1".into(),
+        params: serde_json::Map::new(),
+        faces: vec![SelectionFace {
+            body: "Body1".into(),
+            index: None,
+            point: Some([10., 10., 4.]),
+            name: Some("F1:+z".into()),
+        }],
+        group_ids: vec![],
+        feature_ids: vec![],
+        total_cells: 10,
+    };
+    // Simulate post-cut face index shifting to 7 in live prefill.
+    let live_picks = vec![(
+        0usize,
+        json!({"type": "face", "body": "Body1", "index": 7, "point": [12., 10., 4.]}),
+    )];
+    let prefill = Value::Object(crate::store::prefill_for_update(&op, &live_picks));
+
+    // Unchanged prefilled pick maps back to original persistent name ("F1:+z").
+    let kept = crate::store::resolve_update_faces(&prefill, &op).unwrap();
+    assert_eq!(kept[0]["name"], "F1:+z");
+    assert!(kept[0].get("index").is_none());
+
+    // User picking a different face (index 3) overrides the original face.
+    let mut replaced = prefill.clone();
+    replaced["faces"] =
+        json!([{"type": "face", "body": "Body1", "index": 3, "point": [0., 5., 2.]}]);
+    let picked = crate::store::resolve_update_faces(&replaced, &op).unwrap();
+    assert_eq!(picked[0]["index"], 3);
+
+    // Clearing faces falls back to original stored faces.
+    let mut cleared = prefill;
+    cleared["faces"] = json!([]);
+    let fallback = crate::store::resolve_update_faces(&cleared, &op).unwrap();
+    assert_eq!(fallback[0]["name"], "F1:+z");
 }

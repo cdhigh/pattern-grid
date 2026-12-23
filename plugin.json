@@ -1,22 +1,302 @@
 {
   "id": "pattern-grid",
   "name": "Pattern Grid",
-  "version": "0.1.4",
-  "description": "Creates cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi) on flat and curved faces.",
-  "capabilities": ["commands@0.2"],
+  "version": "0.2.0",
+  "description": "Creates editable cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi) on flat and curved faces.",
+  "capabilities": [
+    "commands@0.2",
+    "storage@0.1",
+    "ui@0.1",
+    "forms@0.1",
+    "design@0.1"
+  ],
+  "$defs": {
+    "mode": {
+      "type": "string",
+      "title": "Mode",
+      "default": "cut",
+      "description": "Cut recesses or through-holes into the surface, or raise cells outward as texture/grip.",
+      "oneOf": [
+        { "const": "cut", "title": "Cut (Deboss)" },
+        { "const": "raised", "title": "Raised (Emboss)" }
+      ]
+    },
+    "shape": {
+      "type": "string",
+      "title": "Cell shape",
+      "default": "polygon",
+      "oneOf": [
+        { "const": "polygon", "title": "Polygon" },
+        { "const": "square", "title": "Square" },
+        { "const": "diamond", "title": "Diamond" },
+        { "const": "triangle", "title": "Triangle" },
+        { "const": "circle", "title": "Circle" },
+        { "const": "concentric", "title": "Concentric" },
+        { "const": "slot", "title": "Slot" },
+        { "const": "stripe", "title": "Stripe" },
+        { "const": "quatrefoil", "title": "Quatrefoil" },
+        { "const": "seigaiha", "title": "Seigaiha" },
+        { "const": "kumiko", "title": "Kumiko" },
+        { "const": "kagome", "title": "Kagome" },
+        { "const": "ice_ray", "title": "Ice Ray" },
+        { "const": "voronoi", "title": "Voronoi" }
+      ]
+    },
+    "dot_grid": {
+      "type": "string",
+      "title": "Layout",
+      "default": "hexagonal",
+      "oneOf": [
+        { "const": "hexagonal", "title": "Hexagonal" },
+        { "const": "square", "title": "Square" },
+        { "const": "fibonacci", "title": "Fibonacci" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] }
+    },
+    "sides": {
+      "type": "integer",
+      "title": "Sides",
+      "default": 6,
+      "minimum": 3,
+      "maximum": 16,
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "polygon" }
+    },
+    "slot_ratio": {
+      "type": "number",
+      "title": "Slot ratio",
+      "description": "Total slot length divided by slot width.",
+      "default": 2.5,
+      "minimum": 1.2,
+      "maximum": 8.0,
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "slot" }
+    },
+    "end_style": {
+      "type": "string",
+      "title": "End style",
+      "description": "Shape of each stripe's ends: rounded semicircles or flat square ends.",
+      "default": "rounded",
+      "oneOf": [
+        { "const": "rounded", "title": "Rounded" },
+        { "const": "square", "title": "Square" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "stripe" }
+    },
+    "rings": {
+      "type": "integer",
+      "title": "Wave arcs",
+      "description": "Number of concentric arcs in each Seigaiha fan.",
+      "default": 3,
+      "minimum": 2,
+      "maximum": 6,
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "seigaiha" }
+    },
+    "seed": {
+      "type": "integer",
+      "title": "Seed",
+      "default": 0,
+      "minimum": -1000000,
+      "maximum": 1000000,
+      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
+    },
+    "irregularity": {
+      "type": "number",
+      "title": "Irregularity",
+      "description": "0 = regular honeycomb, 1 = maximum organic randomness.",
+      "default": 0.7,
+      "minimum": 0,
+      "maximum": 1,
+      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
+    },
+    "spokes": {
+      "type": "integer",
+      "title": "Spokes",
+      "description": "Number of straight supports extending outward from the center.",
+      "default": 8,
+      "minimum": 1,
+      "maximum": 32,
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
+    },
+    "ring_spacing": {
+      "type": "number",
+      "title": "Ring spacing",
+      "description": "Radial pitch between rings. The clear gap is this spacing minus Web.",
+      "default": 6,
+      "minimum": 0.4,
+      "maximum": 500,
+      "unit": "mm",
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
+    },
+    "hub_diameter": {
+      "type": "number",
+      "title": "Hub diameter",
+      "description": "Diameter of the solid center in Cut mode.",
+      "default": 6,
+      "minimum": 0,
+      "maximum": 500,
+      "unit": "mm",
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
+    },
+    "size": {
+      "type": "number",
+      "title": "Cell size",
+      "description": "Inscribed diameter of each cell (or slot/stripe width).",
+      "default": 6,
+      "minimum": 0.4,
+      "maximum": 500,
+      "unit": "mm",
+      "x-solidcraft-visible-when": {
+        "field": "shape",
+        "in": [
+          "polygon",
+          "square",
+          "diamond",
+          "triangle",
+          "circle",
+          "slot",
+          "stripe",
+          "quatrefoil",
+          "seigaiha",
+          "kumiko",
+          "kagome",
+          "ice_ray",
+          "voronoi"
+        ]
+      }
+    },
+    "web": {
+      "type": "number",
+      "title": "Web",
+      "description": "Wall width kept between neighbouring cells. For concentric circles this sets the width of both rings and radial supports.",
+      "default": 1.5,
+      "minimum": 0.2,
+      "maximum": 200,
+      "unit": "mm"
+    },
+    "depth": {
+      "type": "number",
+      "title": "Depth",
+      "description": "Cut depth (set slightly larger than wall thickness for through-holes) or raised height.",
+      "default": 2.5,
+      "minimum": 0.05,
+      "maximum": 500,
+      "unit": "mm"
+    },
+    "clip": {
+      "type": "string",
+      "title": "Edge clip",
+      "description": "How cells crossing the face edge are handled: Snap cuts along grid lines, Free trims to the edge, Whole keeps only complete cells.",
+      "default": "snap",
+      "oneOf": [
+        { "const": "snap", "title": "Snap (Grid lines)" },
+        { "const": "free", "title": "Free (Trim to edge)" },
+        { "const": "whole", "title": "Whole cells only" }
+      ],
+      "x-solidcraft-defaults": [
+        { "when": { "field": "shape", "eq": "seigaiha" }, "value": "whole" },
+        { "when": { "not": { "field": "shape", "eq": "seigaiha" } }, "value": "snap" }
+      ]
+    },
+    "margin": {
+      "type": "number",
+      "title": "Margin",
+      "description": "Minimum solid border kept between cells and the face edges.",
+      "default": 1.5,
+      "minimum": 0,
+      "maximum": 200,
+      "unit": "mm"
+    },
+    "advanced": {
+      "type": "boolean",
+      "title": "Advanced",
+      "description": "Show grid angle, 360° wrap, projection mode, cell cap, and timeline grouping.",
+      "default": false
+    },
+    "angle": {
+      "type": "number",
+      "title": "Grid angle",
+      "description": "Rotation of the lattice or the concentric radial supports.",
+      "default": 0,
+      "minimum": -360,
+      "maximum": 360,
+      "unit": "deg",
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "advanced", "eq": true },
+          {
+            "field": "shape",
+            "in": [
+              "polygon",
+              "square",
+              "diamond",
+              "triangle",
+              "circle",
+              "concentric",
+              "slot",
+              "stripe",
+              "quatrefoil",
+              "seigaiha",
+              "kumiko",
+              "kagome",
+              "ice_ray"
+            ]
+          }
+        ]
+      }
+    },
+    "seamless_wrap": {
+      "type": "boolean",
+      "title": "Seamless 360°",
+      "description": "On full cylinders, gently adjust circumferential spacing so cells meet evenly.",
+      "default": true,
+      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+    },
+    "projection": {
+      "type": "string",
+      "title": "Projection",
+      "default": "conformal",
+      "oneOf": [
+        { "const": "conformal", "title": "Conformal wrap" },
+        { "const": "straight", "title": "Straight cut" }
+      ],
+      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+    },
+    "max_cells": {
+      "type": "integer",
+      "title": "Max cells",
+      "default": 1000,
+      "minimum": 1,
+      "maximum": 2000,
+      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+    },
+    "group_timeline": {
+      "type": "boolean",
+      "title": "Group as PG",
+      "default": true,
+      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+    }
+  },
   "runtime": {
     "module": "pattern-grid.wasm",
+    "data_format": 1,
     "commands": [
       "browser.visibility",
+      "document.inspect",
       "inspect.classify_points",
       "model.edges",
       "model.faces",
+      "plugin.preview",
+      "select.set",
       "sketch.finish",
       "sketch.insert_dxf",
       "solid.emboss",
       "solid.extrude",
       "solid.pattern.circular",
-      "timeline.group"
+      "storage.get",
+      "storage.set",
+      "timeline.delete",
+      "timeline.group",
+      "timeline.roll_to",
+      "timeline.roll_to_end"
     ],
     "entries": [
       {
@@ -25,7 +305,7 @@
         "input_schema": {
           "type": "object",
           "title": "Pattern Grid",
-          "description": "Applies cut or raised geometric cell patterns to selected flat and curved faces.",
+          "description": "Applies cut or raised geometric cell patterns to selected flat and curved faces. To edit, rebuild, or delete a saved pattern later, open Plugins › Pattern Grid › Pattern Grid Panel.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-field-order": "declared",
           "required": ["faces"],
@@ -37,243 +317,201 @@
               "minItems": 1,
               "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
             },
-            "mode": {
-              "type": "string",
-              "title": "Mode",
-              "default": "cut",
-              "description": "Cut recesses or through-holes into the surface, or raise cells outward as texture/grip.",
-              "oneOf": [
-                { "const": "cut", "title": "Cut (Deboss)" },
-                { "const": "raised", "title": "Raised (Emboss)" }
-              ]
-            },
-            "shape": {
-              "type": "string",
-              "title": "Cell shape",
-              "default": "polygon",
-              "oneOf": [
-                { "const": "polygon", "title": "Polygon" },
-                { "const": "square", "title": "Square" },
-                { "const": "diamond", "title": "Diamond" },
-                { "const": "triangle", "title": "Triangle" },
-                { "const": "circle", "title": "Circle" },
-                { "const": "concentric", "title": "Concentric" },
-                { "const": "slot", "title": "Slot" },
-                { "const": "stripe", "title": "Stripe" },
-                { "const": "quatrefoil", "title": "Quatrefoil" },
-                { "const": "seigaiha", "title": "Seigaiha" },
-                { "const": "kumiko", "title": "Kumiko" },
-                { "const": "kagome", "title": "Kagome" },
-                { "const": "ice_ray", "title": "Ice Ray" },
-                { "const": "voronoi", "title": "Voronoi" }
-              ]
-            },
-            "dot_grid": {
-              "type": "string",
-              "title": "Layout",
-              "default": "hexagonal",
-              "oneOf": [
-                { "const": "hexagonal", "title": "Hexagonal" },
-                { "const": "square", "title": "Square" },
-                { "const": "fibonacci", "title": "Fibonacci" }
-              ],
-              "x-solidcraft-visible-when": { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] }
-            },
-            "sides": {
-              "type": "integer",
-              "title": "Sides",
-              "default": 6,
-              "minimum": 3,
-              "maximum": 16,
-              "x-solidcraft-visible-when": { "field": "shape", "eq": "polygon" }
-            },
-            "slot_ratio": {
-              "type": "number",
-              "title": "Slot ratio",
-              "description": "Total slot length divided by slot width.",
-              "default": 2.5,
-              "minimum": 1.2,
-              "maximum": 8.0,
-              "x-solidcraft-visible-when": { "field": "shape", "eq": "slot" }
-            },
-            "end_style": {
-              "type": "string",
-              "title": "End style",
-              "description": "Shape of each stripe's ends: rounded semicircles or flat square ends.",
-              "default": "rounded",
-              "oneOf": [
-                { "const": "rounded", "title": "Rounded" },
-                { "const": "square", "title": "Square" }
-              ],
-              "x-solidcraft-visible-when": { "field": "shape", "eq": "stripe" }
-            },
-            "rings": {
-              "type": "integer",
-              "title": "Wave arcs",
-              "description": "Number of concentric arcs in each Seigaiha fan.",
-              "default": 3,
-              "minimum": 2,
-              "maximum": 6,
-              "x-solidcraft-visible-when": { "field": "shape", "eq": "seigaiha" }
-            },
-            "seed": {
-              "type": "integer",
-              "title": "Seed",
-              "default": 0,
-              "minimum": -1000000,
-              "maximum": 1000000,
-              "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
-            },
-            "irregularity": {
-              "type": "number",
-              "title": "Irregularity",
-              "description": "0 = regular honeycomb, 1 = maximum organic randomness.",
-              "default": 0.7,
-              "minimum": 0,
-              "maximum": 1,
-              "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
-            },
-            "spokes": {
-              "type": "integer",
-              "title": "Spokes",
-              "description": "Number of straight supports extending outward from the center.",
-              "default": 8,
-              "minimum": 1,
-              "maximum": 32,
-              "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
-            },
-            "ring_spacing": {
-              "type": "number",
-              "title": "Ring spacing",
-              "description": "Radial pitch between rings. The clear gap is this spacing minus Web.",
-              "default": 6,
-              "minimum": 0.4,
-              "maximum": 500,
-              "unit": "mm",
-              "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
-            },
-            "hub_diameter": {
-              "type": "number",
-              "title": "Hub diameter",
-              "description": "Diameter of the solid center in Cut mode.",
-              "default": 6,
-              "minimum": 0,
-              "maximum": 500,
-              "unit": "mm",
-              "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
-            },
-            "size": {
-              "type": "number",
-              "title": "Cell size",
-              "description": "Inscribed diameter of each cell (or slot/stripe width).",
-              "default": 6,
-              "minimum": 0.4,
-              "maximum": 500,
-              "unit": "mm",
-              "x-solidcraft-visible-when": { "field": "shape", "in": ["polygon", "square", "diamond", "triangle", "circle", "slot", "stripe", "quatrefoil", "seigaiha", "kumiko", "kagome", "ice_ray", "voronoi"] }
-            },
-            "web": {
-              "type": "number",
-              "title": "Web",
-              "description": "Wall width kept between neighbouring cells. For concentric circles this sets the width of both rings and radial supports.",
-              "default": 1.5,
-              "minimum": 0.2,
-              "maximum": 200,
-              "unit": "mm"
-            },
-            "depth": {
-              "type": "number",
-              "title": "Depth",
-              "description": "Cut depth (set slightly larger than wall thickness for through-holes) or raised height.",
-              "default": 2.5,
-              "minimum": 0.05,
-              "maximum": 500,
-              "unit": "mm"
-            },
-            "clip": {
-              "type": "string",
-              "title": "Edge clip",
-              "description": "How cells crossing the face edge are handled: Snap cuts along grid lines, Free trims to the edge, Whole keeps only complete cells.",
-              "default": "snap",
-              "oneOf": [
-                { "const": "snap", "title": "Snap (Grid lines)" },
-                { "const": "free", "title": "Free (Trim to edge)" },
-                { "const": "whole", "title": "Whole cells only" }
-              ],
-              "x-solidcraft-defaults": [
-                { "when": { "field": "shape", "eq": "seigaiha" }, "value": "whole" },
-                { "when": { "not": { "field": "shape", "eq": "seigaiha" } }, "value": "snap" }
-              ]
-            },
-            "margin": {
-              "type": "number",
-              "title": "Margin",
-              "description": "Minimum solid border kept between cells and the face edges.",
-              "default": 1.5,
-              "minimum": 0,
-              "maximum": 200,
-              "unit": "mm"
-            },
-            "advanced": {
-              "type": "boolean",
-              "title": "Advanced",
-              "description": "Show grid angle, 360° wrap, projection mode, cell cap, and timeline grouping.",
-              "default": false
-            },
-            "angle": {
-              "type": "number",
-              "title": "Grid angle",
-              "description": "Rotation of the lattice or the concentric radial supports.",
-              "default": 0,
-              "minimum": -360,
-              "maximum": 360,
-              "unit": "deg",
-              "x-solidcraft-visible-when": {
-                "all": [
-                  { "field": "advanced", "eq": true },
-                  { "field": "shape", "in": ["polygon", "square", "diamond", "triangle", "circle", "concentric", "slot", "stripe", "quatrefoil", "seigaiha", "kumiko", "kagome", "ice_ray"] }
-                ]
-              }
-            },
-            "seamless_wrap": {
-              "type": "boolean",
-              "title": "Seamless 360°",
-              "description": "On full cylinders, gently adjust circumferential spacing so cells meet evenly.",
-              "default": true,
-              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
-            },
-            "projection": {
-              "type": "string",
-              "title": "Projection",
-              "default": "conformal",
-              "oneOf": [
-                { "const": "conformal", "title": "Conformal wrap" },
-                { "const": "straight", "title": "Straight cut" }
-              ],
-              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
-            },
-            "max_cells": {
-              "type": "integer",
-              "title": "Max cells",
-              "default": 1000,
-              "minimum": 1,
-              "maximum": 2000,
-              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
-            },
-            "group_timeline": {
-              "type": "boolean",
-              "title": "Group as P",
-              "default": true,
-              "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
-            }
+            "mode": { "$ref": "#/$defs/mode" },
+            "shape": { "$ref": "#/$defs/shape" },
+            "dot_grid": { "$ref": "#/$defs/dot_grid" },
+            "sides": { "$ref": "#/$defs/sides" },
+            "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
+            "end_style": { "$ref": "#/$defs/end_style" },
+            "rings": { "$ref": "#/$defs/rings" },
+            "seed": { "$ref": "#/$defs/seed" },
+            "irregularity": { "$ref": "#/$defs/irregularity" },
+            "spokes": { "$ref": "#/$defs/spokes" },
+            "ring_spacing": { "$ref": "#/$defs/ring_spacing" },
+            "hub_diameter": { "$ref": "#/$defs/hub_diameter" },
+            "size": { "$ref": "#/$defs/size" },
+            "web": { "$ref": "#/$defs/web" },
+            "depth": { "$ref": "#/$defs/depth" },
+            "clip": { "$ref": "#/$defs/clip" },
+            "margin": { "$ref": "#/$defs/margin" },
+            "advanced": { "$ref": "#/$defs/advanced" },
+            "angle": { "$ref": "#/$defs/angle" },
+            "seamless_wrap": { "$ref": "#/$defs/seamless_wrap" },
+            "projection": { "$ref": "#/$defs/projection" },
+            "max_cells": { "$ref": "#/$defs/max_cells" },
+            "group_timeline": { "$ref": "#/$defs/group_timeline" }
           }
         },
         "slots": [
           { "kind": "ribbon", "name": "Model", "label": "Pattern Grid" },
           { "kind": "ribbon", "name": "Surface", "label": "Pattern Grid" }
         ]
+      },
+      {
+        "name": "manage",
+        "effect": "read",
+        "model_group": false,
+        "input_schema": {
+          "type": "object",
+          "title": "Pattern Grid Panel",
+          "description": "Open the Pattern Grid panel to view, edit, rebuild, or delete saved patterns in this design.",
+          "x-solidcraft-icon": "icons/pattern-grid.svg",
+          "x-solidcraft-dialog": false,
+          "properties": {}
+        }
+      },
+      {
+        "name": "update",
+        "effect": "edit",
+        "host_ui": false,
+        "input_schema": {
+          "type": "object",
+          "title": "Edit Pattern Grid",
+          "description": "Updates an existing Pattern Grid in place on the timeline. Enable Preview to inspect changes before updating.",
+          "x-solidcraft-icon": "icons/pattern-grid.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-submit-label": "Update Pattern",
+          "additionalProperties": true,
+          "properties": {
+            "faces": {
+              "type": "array",
+              "title": "Target faces",
+              "description": "Pre-selected from the saved pattern. Keep as-is, modify the selection, or leave empty to reuse the original target faces.",
+              "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
+            },
+            "mode": { "$ref": "#/$defs/mode" },
+            "shape": { "$ref": "#/$defs/shape" },
+            "dot_grid": { "$ref": "#/$defs/dot_grid" },
+            "sides": { "$ref": "#/$defs/sides" },
+            "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
+            "end_style": { "$ref": "#/$defs/end_style" },
+            "rings": { "$ref": "#/$defs/rings" },
+            "seed": { "$ref": "#/$defs/seed" },
+            "irregularity": { "$ref": "#/$defs/irregularity" },
+            "spokes": { "$ref": "#/$defs/spokes" },
+            "ring_spacing": { "$ref": "#/$defs/ring_spacing" },
+            "hub_diameter": { "$ref": "#/$defs/hub_diameter" },
+            "size": { "$ref": "#/$defs/size" },
+            "web": { "$ref": "#/$defs/web" },
+            "depth": { "$ref": "#/$defs/depth" },
+            "clip": { "$ref": "#/$defs/clip" },
+            "margin": { "$ref": "#/$defs/margin" },
+            "advanced": { "$ref": "#/$defs/advanced" },
+            "angle": { "$ref": "#/$defs/angle" },
+            "seamless_wrap": { "$ref": "#/$defs/seamless_wrap" },
+            "projection": { "$ref": "#/$defs/projection" },
+            "max_cells": { "$ref": "#/$defs/max_cells" },
+            "group_timeline": { "$ref": "#/$defs/group_timeline" }
+          }
+        }
+      },
+      {
+        "name": "select",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "row": { "type": "string" }
+          }
+        }
+      },
+      {
+        "name": "edit",
+        "effect": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "row": { "type": "string" }
+          }
+        }
+      },
+      {
+        "name": "rebuild",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "row": { "type": "string" }
+          }
+        }
+      },
+      {
+        "name": "remove",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "row": { "type": "string" }
+          }
+        }
+      },
+      {
+        "name": "refresh",
+        "effect": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {}
+        }
       }
     ],
+    "listeners": [
+      {
+        "entry": "refresh",
+        "on": ["design.changed"]
+      }
+    ],
+    "ui": {
+      "ui_version": 1,
+      "panels": [
+        {
+          "id": "patterns",
+          "title": "Pattern Grid",
+          "zones": ["right", "bottom"],
+          "initially_visible": false,
+          "default_height": 220,
+          "layout": {
+            "root": 0,
+            "nodes": [
+              { "widget": { "group": [1, 2] } },
+              {
+                "widget": {
+                  "toolbar": [
+                    { "label": "Edit", "icon": null, "entry": "edit" },
+                    { "label": "Rebuild", "icon": null, "entry": "rebuild" },
+                    { "label": "Delete", "icon": null, "entry": "remove" },
+                    { "label": "Refresh", "icon": null, "entry": "refresh" }
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "table": {
+                    "bind": "/patterns",
+                    "row_id": "id",
+                    "columns": [
+                      { "key": "name", "label": "Pattern", "unit": null },
+                      { "key": "shape", "label": "Shape", "unit": null },
+                      { "key": "size", "label": "Size", "unit": "length" },
+                      { "key": "depth", "label": "Depth", "unit": "length" },
+                      { "key": "status", "label": "Status", "unit": null }
+                    ],
+                    "select": "single",
+                    "on_select": "select",
+                    "on_edit": "edit"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "workspaces": []
+    },
     "limits": {
       "fuel": 5000000000,
       "memory_mib": 64,

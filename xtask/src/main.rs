@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .encode()?;
     let out = target.join("pattern-grid");
     fs::create_dir_all(out.join("icons"))?;
-    for path in ["plugin.json", "icons/pattern-grid.svg"] {
+    for path in ["plugin.json", "README.md", "icons/pattern-grid.svg"] {
         fs::copy(path, out.join(path))?;
     }
     fs::write(out.join("pattern-grid.wasm"), &component)?;

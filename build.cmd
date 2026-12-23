@@ -26,7 +26,7 @@ if exist "pattern-grid.zip\" (
 )
 
 set "archive=target\pattern-grid-%RANDOM%-%RANDOM%.zip"
-"%SystemRoot%\System32\tar.exe" -a -c -f "%archive%" -C "target\pattern-grid" pattern-grid.wasm plugin.json icons/pattern-grid.svg
+"%SystemRoot%\System32\tar.exe" -a -c -f "%archive%" -C "target\pattern-grid" pattern-grid.wasm plugin.json README.md icons/pattern-grid.svg
 if errorlevel 1 goto archive_failed
 move /y "%archive%" "pattern-grid.zip" >nul
 if errorlevel 1 goto archive_failed

@@ -1,5 +1,5 @@
 use crate::{cells::*, host::*, math::js_round, surface::Plane};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 pub struct Params {
     pub faces: Vec<SelectionFace>,
@@ -16,8 +16,11 @@ pub struct Params {
 }
 impl Params {
     pub fn parse(raw: &str) -> Result<Self> {
-        let mut v: Value = serde_json::from_str(if raw.is_empty() { "{}" } else { raw })
+        let v: Value = serde_json::from_str(if raw.is_empty() { "{}" } else { raw })
             .map_err(|_| invalid("params", "invalid JSON parameters"))?;
+        Self::parse_value(v)
+    }
+    pub fn parse_value(mut v: Value) -> Result<Self> {
         if v["faces"].as_array().is_none_or(Vec::is_empty) {
             return Err(invalid("faces", "select at least one target face"));
         }
@@ -189,5 +192,97 @@ impl Params {
             center_origin,
             ..self.grid
         }
+    }
+    /// Canonical editable parameter map matching the visible fields of the manifest schema.
+    pub fn to_form_map(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert(
+            "mode".into(),
+            json!(if self.raised { "raised" } else { "cut" }),
+        );
+        m.insert("shape".into(), json!(self.shape_name));
+        let dot_grid = match self.grid.dot_grid {
+            DotGrid::Hexagonal => "hexagonal",
+            DotGrid::Square => "square",
+            DotGrid::Fibonacci => "fibonacci",
+        };
+        let clip = match self.grid.clip {
+            CellClip::Snap => "snap",
+            CellClip::Free => "free",
+            CellClip::Whole => "whole",
+        };
+        let end_style = match self.grid.stripe_end {
+            StripeEnd::Rounded => "rounded",
+            StripeEnd::Square => "square",
+        };
+        match self.grid.shape {
+            CellShape::Polygon => {
+                m.insert("dot_grid".into(), json!(dot_grid));
+                m.insert("sides".into(), json!(self.grid.sides));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Circle | CellShape::Quatrefoil => {
+                m.insert("dot_grid".into(), json!(dot_grid));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Slot => {
+                m.insert("dot_grid".into(), json!(dot_grid));
+                m.insert("slot_ratio".into(), json!(self.grid.slot_ratio));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Stripe => {
+                m.insert("end_style".into(), json!(end_style));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Seigaiha => {
+                m.insert("rings".into(), json!(self.grid.rings));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Voronoi | CellShape::IceRay => {
+                m.insert("seed".into(), json!(self.grid.seed));
+                m.insert("irregularity".into(), json!(self.grid.irregularity));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Concentric => {
+                m.insert("spokes".into(), json!(self.grid.spokes));
+                m.insert("ring_spacing".into(), json!(self.grid.ring_spacing));
+                m.insert("hub_diameter".into(), json!(self.grid.hub_diameter));
+            }
+            CellShape::Square
+            | CellShape::Diamond
+            | CellShape::Triangle
+            | CellShape::Kumiko
+            | CellShape::Kagome => {
+                m.insert("size".into(), json!(self.grid.size));
+            }
+        }
+        m.insert("web".into(), json!(self.grid.web));
+        m.insert("depth".into(), json!(self.depth));
+        m.insert("clip".into(), json!(clip));
+        m.insert("margin".into(), json!(self.margin));
+        let show_advanced = self.advanced
+            || self.grid.angle_deg.abs() > 1e-9
+            || !self.grid.seamless_wrap
+            || self.straight
+            || self.max_cells != 1000
+            || !self.group;
+        m.insert("advanced".into(), json!(show_advanced));
+        if show_advanced {
+            if self.grid.shape != CellShape::Voronoi {
+                m.insert("angle".into(), json!(self.grid.angle_deg));
+            }
+            m.insert("seamless_wrap".into(), json!(self.grid.seamless_wrap));
+            m.insert(
+                "projection".into(),
+                json!(if self.straight {
+                    "straight"
+                } else {
+                    "conformal"
+                }),
+            );
+            m.insert("max_cells".into(), json!(self.max_cells));
+            m.insert("group_timeline".into(), json!(self.group));
+        }
+        m
     }
 }
