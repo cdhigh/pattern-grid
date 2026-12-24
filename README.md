@@ -1,5 +1,7 @@
 # Pattern Grid for SolidCraft
 
+![Pattern Grid for SolidCraft — Parametric Cut & Raised Patterns](docs/images/cover.png)
+
 **Pattern Grid** is a [SolidCraft](https://solidcraft.io) plugin for applying geometric cut (deboss/perforation) or raised (emboss/texture) cell patterns across both flat and curved 3D faces — including cylinders, cones, spheres, tori, revolved bodies, lofted tubes, and freeform walls.
 
 ---
@@ -16,6 +18,9 @@
   - **Seigaiha** (Japanese wave fans with 2–6 concentric arcs)
   - **Kumiko** & **Kagome** (traditional lattice patterns)
   - **Ice Ray** & **Voronoi** (organic procedural patterns with seed and irregularity controls)
+
+![14 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
+
 - **Flexible Layouts**: Hexagonal, Square, and Fibonacci spiral layouts (for Polygon, Circle, Slot, and Quatrefoil).
 - **Flat & Curved Surface Support**:
   - **Conformal wrap** follows cylinders (with seamless 360° wrap), cones, spheres (with constant radial depth), tori, revolved surfaces, and freeform walls.
@@ -26,9 +31,13 @@
 - **Editable Saved Patterns**: Patterns are grouped as **PG** on the timeline and saved inside `.sc` designs so you can edit parameters, rebuild after upstream changes, or delete them cleanly in one Undo step.
 - **Zero Extra Permissions**: Runs entirely inside SolidCraft's WebAssembly sandbox without requesting filesystem or network access.
 
+![Curved Surfaces, Cut & Raised Showcase](docs/images/curved-surfaces.png)
+
 ---
 
 ## Installation
+
+> Requires **SolidCraft 0.71.0** or newer.
 
 1. Download `pattern-grid.zip` from the latest release (or install directly from the GitHub repository URL in SolidCraft).
 2. In SolidCraft, open **File › Preferences › Plugins** (or **File › Settings › Plugins…**).

@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "pattern-grid",
+  "name": "Pattern Grid",
+  "kind": "plugin",
+  "version": "0.2.0",
+  "licence": "MIT",
+  "min_app_version": "0.71.0",
+  "summary": "Apply editable cut or raised geometric patterns (14 shapes) across flat, cylindrical, spherical, and freeform 3D faces.",
+  "description": "README.md",
+  "category": "generators",
+  "tags": [
+    "pattern",
+    "grid",
+    "honeycomb",
+    "voronoi",
+    "knurling",
+    "lattice",
+    "emboss",
+    "vent",
+    "grille",
+    "curved"
+  ],
+  "permissions": [],
+  "files": [
+    { "asset": "pattern-grid.zip", "role": "package" },
+    { "path": "docs/images/cover.png", "role": "image" },
+    { "path": "docs/images/patterns-catalog.png", "role": "image" },
+    { "path": "docs/images/curved-surfaces.png", "role": "image" }
+  ]
+}
