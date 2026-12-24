@@ -1,7 +1,7 @@
 {
   "id": "pattern-grid",
   "name": "Pattern Grid",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "min_host_version": "0.71.0",
   "description": "Creates editable cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi) on flat and curved faces.",
   "capabilities": [
