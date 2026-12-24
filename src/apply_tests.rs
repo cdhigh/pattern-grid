@@ -357,6 +357,7 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
         ("circle", "fibonacci"),
         ("ice_ray", "hexagonal"),
         ("voronoi", "hexagonal"),
+        ("leaf_vein", "hexagonal"),
     ] {
         let params = json!({
             "faces":[{"body":"A","index":1}],
@@ -379,7 +380,7 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
             .filter(|(cmd, _)| cmd == "sketch.insert_dxf")
         {
             assert!(args.get("plane").is_some(), "{shape}");
-            if matches!(shape, "concentric" | "seigaiha") {
+            if matches!(shape, "concentric" | "seigaiha" | "leaf_vein") {
                 assert!(
                     args["text"].as_str().unwrap().contains("\n42\n"),
                     "{shape}: expected exact DXF arcs"

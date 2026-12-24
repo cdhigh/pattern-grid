@@ -122,6 +122,7 @@ pub fn shape_label(shape: &str) -> &'static str {
         "kagome" => "Kagome",
         "ice_ray" => "Ice Ray",
         "voronoi" => "Voronoi",
+        "leaf_vein" => "Leaf Vein",
         _ => "Pattern",
     }
 }

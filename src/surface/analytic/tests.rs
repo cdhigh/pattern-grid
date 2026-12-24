@@ -332,6 +332,7 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         ("seigaiha", "hexagonal", "cut"),
         ("circle", "fibonacci", "cut"),
         ("ice_ray", "hexagonal", "cut"),
+        ("leaf_vein", "hexagonal", "cut"),
         ("concentric", "hexagonal", "cut"),
         ("stripe", "hexagonal", "cut"),
         ("stripe", "hexagonal", "raised"),

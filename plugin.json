@@ -3,7 +3,7 @@
   "name": "Pattern Grid",
   "version": "1.0.0",
   "min_host_version": "0.71.0",
-  "description": "Creates editable cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi) on flat and curved faces.",
+  "description": "Creates editable cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi, leaf vein) on flat and curved faces.",
   "capabilities": [
     "commands@0.2",
     "storage@0.1",
@@ -40,7 +40,8 @@
         { "const": "kumiko", "title": "Kumiko" },
         { "const": "kagome", "title": "Kagome" },
         { "const": "ice_ray", "title": "Ice Ray" },
-        { "const": "voronoi", "title": "Voronoi" }
+        { "const": "voronoi", "title": "Voronoi" },
+        { "const": "leaf_vein", "title": "Leaf Vein" }
       ]
     },
     "dot_grid": {
@@ -97,7 +98,7 @@
       "default": 0,
       "minimum": -1000000,
       "maximum": 1000000,
-      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
+      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray", "leaf_vein"] }
     },
     "irregularity": {
       "type": "number",
@@ -106,7 +107,7 @@
       "default": 0.7,
       "minimum": 0,
       "maximum": 1,
-      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray"] }
+      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray", "leaf_vein"] }
     },
     "spokes": {
       "type": "integer",
@@ -160,7 +161,8 @@
           "kumiko",
           "kagome",
           "ice_ray",
-          "voronoi"
+          "voronoi",
+          "leaf_vein"
         ]
       }
     },
@@ -238,7 +240,8 @@
               "seigaiha",
               "kumiko",
               "kagome",
-              "ice_ray"
+              "ice_ray",
+              "leaf_vein"
             ]
           }
         ]

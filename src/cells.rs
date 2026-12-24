@@ -6,11 +6,13 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 mod clip;
 mod concentric;
 mod fibonacci;
+mod leaf_vein;
 mod procedural;
 mod seigaiha;
 mod stripe;
 pub use clip::clip_cells_to_boundary;
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
+pub use leaf_vein::generate_bounded as generate_leaf_vein_bounded;
 pub(crate) use seigaiha::{
     fan_band_count as seigaiha_fan_count, retain_whole_fans as retain_whole_seigaiha_fans,
 };
@@ -34,6 +36,7 @@ pub enum CellShape {
     Kagome,
     IceRay,
     Voronoi,
+    LeafVein,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -567,6 +570,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         Stripe => return stripe::generate(domain, spec, margin),
         Voronoi => return procedural::voronoi(domain, spec, margin),
         IceRay => return procedural::ice_ray(domain, spec, margin),
+        LeafVein => return leaf_vein::generate(domain, spec, margin),
         _ => {}
     }
     let width = domain.u_max - domain.u_min;

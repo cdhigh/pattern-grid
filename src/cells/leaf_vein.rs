@@ -1,0 +1,2164 @@
+//! Rooted leaf venation with closed loops, tapered ribs and rounded junctions.
+//! The midrib grows first. Staggered laterals and successive generations of
+//! fine veins can join only older paths or the frame. A signed distance field
+//! blends the junctions, then closed contours are fitted with DXF arcs.
+use super::*;
+use std::f64::consts::PI;
+
+const MAX_FINE_CELLS: usize = 200_000;
+const NO_CHAIN: u16 = u16::MAX;
+
+#[derive(Clone, Copy)]
+struct Seg {
+    ax: f64,
+    ay: f64,
+    ra: f64,
+    bx: f64,
+    by: f64,
+    rb: f64,
+    chain: u16,
+}
+
+fn rng_for(seed: i32) -> impl FnMut() -> f64 {
+    mulberry32((seed as f64 * 2654435761. + 314159265.) as i64 as i32)
+}
+
+fn rand_range(rng: &mut impl FnMut() -> f64, lo: f64, hi: f64) -> f64 {
+    lo + (hi - lo) * rng()
+}
+
+#[inline]
+fn smin_f32(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 1e-6 {
+        return a.min(b);
+    }
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
+}
+
+#[inline]
+fn wrap_dx(dx: f64, wrap_w: f64) -> f64 {
+    if wrap_w <= 0.0 {
+        return dx;
+    }
+    let half = 0.5 * wrap_w;
+    let mut d = (dx + half).rem_euclid(wrap_w) - half;
+    if d < -half {
+        d += wrap_w;
+    }
+    d
+}
+
+#[inline]
+fn wrap_x(x: f64, x0: f64, wrap_w: f64) -> f64 {
+    if wrap_w <= 0.0 {
+        x
+    } else {
+        x0 + (x - x0).rem_euclid(wrap_w)
+    }
+}
+
+// Grow in units of one cell pitch. All chains advance on the same scanlines,
+// so a new tip only needs to check the existing edges in its current strip.
+const RISE: f64 = 0.125;
+
+#[derive(Clone, Copy)]
+struct Bud {
+    p: Vec2,
+    incoming: f64,
+    outgoing: f64, // radians clockwise from the local growth axis (+Y)
+    order: usize,
+}
+
+struct Step {
+    // Intersection parameter along a single step. Values above one are clear.
+    hit: f64,
+    approach: f64,
+    clearance: [f64; 2],
+}
+
+// A panel has two side edges to grow towards. On contoured and wrapped
+// faces a branch may have to turn either way to find its neighbour.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Panel,
+    Contour,
+    Wrapped,
+}
+
+impl Layout {
+    // Give the openings more room along the growth axis. Widths are still
+    // measured on the physical face, as are all fork and merge angles.
+    fn transverse_scale(self) -> f64 {
+        if self == Self::Panel { 0.876 } else { 1. }
+    }
+}
+
+struct Veins {
+    layout: Layout,
+    w: f64,
+    h: f64,
+    period: f64,
+    rise: f64,
+    rows: Vec<Vec<usize>>,
+    segments: Vec<Seg>,
+    buds: Vec<Bud>,
+    chain: u16,
+    irr: f64,
+}
+impl Veins {
+    fn new(w: f64, h: f64, layout: Layout, irr: f64) -> Self {
+        let n = (h / RISE).ceil().clamp(2., 4096.) as usize;
+        Self {
+            w,
+            h,
+            layout,
+            period: if layout == Layout::Wrapped { w } else { 0. },
+            rise: h / n as f64,
+            rows: vec![Vec::new(); n],
+            segments: vec![],
+            buds: vec![],
+            chain: 0,
+            irr,
+        }
+    }
+    fn row(&self, y: f64) -> usize {
+        (y / self.rise).round() as usize
+    }
+
+    // Only commit complete paths. Every end is either on the frame or on
+    // an older vein. Width changes continuously along the whole curve.
+    fn commit(&mut self, path: &[Vec2], order: usize) {
+        let start = self.row(path[0][1]);
+        let length = path.windows(2).map(|p| len2(sub2(p[1], p[0]))).sum::<f64>();
+        let height = path[0][1] / self.h;
+        let (base, end) = match (self.layout, order) {
+            (Layout::Panel, 0) => (1.46, 0.68),
+            (Layout::Panel, 1) => (0.73 + 0.32 * (1. - height) * (length / 3.).min(1.), 0.55),
+            (Layout::Panel, 2) => (0.56 + 0.07 * (length / 3.).min(1.), 0.54),
+            (_, 0) => (1.56, 0.70),
+            (_, 1) => (0.73 + 0.37 * (1. - height) * (length / 4.).min(1.), 0.55),
+            (_, 2) => (0.56 + 0.12 * (length / 4.).min(1.), 0.55),
+            (_, _) => (0.56, 0.53),
+        };
+        let mut arc = 0.;
+        let mut ra = base;
+        let mut last_fork = 0.;
+        let mut previous = 0.;
+        for (k, pts) in path.windows(2).enumerate() {
+            let [ax, ay] = pts[0];
+            let [bx, by] = pts[1];
+            arc += (bx - ax).hypot(by - ay);
+            let rb = end + (base - end) * (1. - arc / length).max(0.).powf(0.82);
+            let angle = (bx - ax).atan2(by - ay);
+            if k > 0 && arc - last_fork >= 0.35 && length - arc > 0.18 {
+                self.buds.push(Bud {
+                    p: [ax, ay],
+                    outgoing: angle,
+                    incoming: previous,
+                    order,
+                });
+                last_fork = arc;
+            }
+            previous = angle;
+            self.rows[start + k].push(self.segments.len());
+            self.segments.push(Seg {
+                ax,
+                ay,
+                bx,
+                by,
+                ra,
+                rb,
+                chain: self.chain,
+            });
+            ra = rb;
+        }
+        self.chain += 1;
+    }
+
+    // Return the first intersection and the open space on each side of
+    // this step. Test in the tip's winding on a periodic face.
+    fn advance(&self, i: usize, x: f64, dx: f64) -> Step {
+        let mut t = f64::INFINITY;
+        let mut approach = 0.;
+        let mut shared = false;
+        let (mut left, mut right) = if self.period > 0. {
+            (self.w, self.w)
+        } else {
+            (x, self.w - x)
+        };
+        if self.period == 0. {
+            if dx < 0. {
+                t = -left / dx;
+            }
+            if dx > 0. {
+                t = right / dx;
+            }
+        }
+        for &k in &self.rows[i] {
+            let s = self.segments[k];
+            let offset = wrap_dx(s.ax - x, self.period);
+            if offset.abs() < 1e-8 {
+                // An occupied fork would create a four-way crossing.
+                if shared {
+                    return Step {
+                        hit: 0.,
+                        approach: 0.,
+                        clearance: [0.; 2],
+                    };
+                }
+                shared = true;
+                continue;
+            }
+            let dy = s.by - s.ay;
+            let slope = (s.bx - s.ax) / dy;
+            let perp = offset.abs() / slope.hypot(1.);
+            if offset < 0. {
+                left = left.min(perp);
+            } else {
+                right = right.min(perp);
+            }
+            let relative = dx - slope * self.rise;
+            if offset * relative > 0. {
+                let hit = offset / relative;
+                if hit * self.rise <= dy + 1e-8 && hit < t {
+                    t = hit;
+                    let scale = self.layout.transverse_scale();
+                    approach = ((scale * slope).atan() - (scale * dx / self.rise).atan()).abs();
+                }
+            }
+        }
+        Step {
+            hit: t,
+            approach,
+            clearance: [left, right],
+        }
+    }
+
+    // A fork inherits the parent's heading. Steer gradually while the new
+    // vein seeks open space, allowing it to arch back into a neighbour.
+    fn shoot(
+        &self,
+        bud: Bud,
+        side: f64,
+        order: usize,
+        rng: &mut impl FnMut() -> f64,
+    ) -> Option<Vec<Vec2>> {
+        let start = self.row(bud.p[1]);
+        let lateral = order == 1;
+        // Choose the fork relative to the local tangent, then check both
+        // incident segments so a bend cannot hide a right angle or a reversal.
+        let panel = self.layout == Layout::Panel;
+        let fork = if panel {
+            rand_range(rng, 0.57, 1.07)
+        } else {
+            rand_range(rng, 0.60, 1.09)
+        };
+        let angle = (bud.outgoing + bud.incoming) * 0.5 + side * fork;
+        let min_departure = if panel { 0.18 } else { 0.36 };
+        if (lateral && angle * side < min_departure) || angle.abs() > 1.28 {
+            return None;
+        }
+        let physical = |a: f64| {
+            if panel {
+                (self.layout.transverse_scale() * a.tan()).atan()
+            } else {
+                a
+            }
+        };
+        let fork_angle = physical(angle);
+        if [bud.incoming, bud.outgoing]
+            .iter()
+            .any(|&a| !(0.46..1.21).contains(&(fork_angle - physical(a)).abs()))
+        {
+            return None;
+        }
+
+        // The midrib is committed first, one segment per row. Follow its
+        // bends when deciding which side a daughter should fan out towards.
+        let outward = if panel && !lateral {
+            (bud.p[0] - self.segments[start].ax).signum()
+        } else {
+            side
+        };
+        if panel && !lateral && start > 0 && angle * outward < -0.30 {
+            return None;
+        }
+        let mut heading = angle;
+        let (drift, amp, relax) = match (panel, lateral) {
+            (true, true) => (rand_range(rng, 0.83, 1.13), 0.34 + self.irr * 0.48, 1.63),
+            (true, false) => (rand_range(rng, 0.29, 0.95), 0.77 + self.irr * 0.55, 1.71),
+            (false, true) => (
+                side * rand_range(rng, 0.73, 1.09),
+                (0.57 + self.irr * 0.48) * 0.60,
+                0.83,
+            ),
+            (false, false) => (
+                angle * 0.53 + rand_range(rng, -0.76, 0.76),
+                0.57 + self.irr * 0.48,
+                1.41,
+            ),
+        };
+        let phase = rng() * TAU;
+        let freq = rand_range(rng, 1.18, 2.16);
+        let mut path = vec![bud.p];
+        let mut x = bud.p[0];
+        let mut length = 0.;
+        let mut room = [0.0_f64; 2];
+        let mut gap = 0.0_f64;
+        let mut area = [0.0_f64; 2];
+        let mut crowded = 0.;
+        for i in start..self.rows.len() {
+            let dx = heading.tan() * self.rise;
+            let Step {
+                hit,
+                approach,
+                clearance,
+            } = self.advance(i, x, dx);
+            let t = hit.min(1.);
+            if t < 1e-6 || (hit <= 1. && approach > 1.43) {
+                return None;
+            }
+            let distance = dx.hypot(self.rise);
+            length += t * distance;
+            // A short neck at a fork is natural. Reject paths that hug
+            // another vein for most of a cell, leaving a parallel slit.
+            if i > start {
+                let near = clearance[0].min(clearance[1]);
+                gap = gap.max(near);
+                if near < 0.30 {
+                    crowded += t * distance;
+                } else {
+                    crowded = 0.;
+                }
+                if crowded > 0.76 {
+                    return None;
+                }
+
+                for (k, d) in clearance.into_iter().enumerate() {
+                    room[k] = room[k].max(d);
+                    area[k] += self.rise * d.min(1.5);
+                }
+            }
+            x += t * dx;
+            path.push([x, (i as f64 + t) * self.rise]);
+            if hit <= 1. {
+                break;
+            }
+            // A lateral sweeps out first and then turns towards the crown.
+            // Fine veins can close a loop on either side of the lateral.
+            let target = match (panel, lateral) {
+                (true, true) => {
+                    side * (drift + amp * (length * freq - 0.36).sin() - 0.098 * length.min(5.))
+                }
+                (true, false) => outward * (drift + amp * (phase + length * freq).sin()).max(-0.37),
+                _ => drift + amp * (phase + length * freq).sin(),
+            };
+            let target = angle + (target - angle) * (length * 1.55).min(1.);
+            heading += (target - heading).clamp(-0.85, 0.85) * relax * distance;
+            if length < 1.2 {
+                heading = heading.clamp(bud.outgoing - 1.30, bud.outgoing + 1.30);
+            }
+            if panel && lateral {
+                heading = side * (side * heading).max(0.12);
+            }
+            heading = heading.clamp(-1.28, 1.28);
+        }
+        let min_gap = if lateral {
+            0.84
+        } else if panel {
+            rand_range(rng, 0.71, 0.95)
+        } else {
+            rand_range(rng, 0.58, 0.80)
+        };
+        let (neck, min_area) = if panel { (0.565, 0.54) } else { (0.47, 0.43) };
+        if length < 1.05
+            || gap < neck
+            || room[0].min(room[1]) < min_gap
+            || area[0].min(area[1]) < min_area
+        {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn midrib(
+        &self,
+        rng: &mut impl FnMut() -> f64,
+        inside: impl Fn(Vec2) -> bool,
+    ) -> (Vec<Vec2>, f64, f64) {
+        let w = self.w;
+        let h = self.h;
+        let side = if rng() < 0.5 { -1. } else { 1. };
+        let root = w * (0.50 + side * rand_range(rng, 0.07, 0.20));
+        let crown = w * (0.50 - side * rand_range(rng, 0.05, 0.19));
+        let phase = rng() * TAU;
+        let bends = rand_range(rng, 0.83, 1.33);
+        let (sway, ripple, freq) = if self.layout == Layout::Panel {
+            (rand_range(rng, 0.093, 0.149), 0.192, 1.24)
+        } else {
+            (rand_range(rng, 0.10, 0.16), 0.18, 1.26)
+        };
+        let swing = w.min(h * 0.64) * sway;
+        // When the nominal midrib runs through a cut-out, try smooth
+        // lateral offsets. The sine envelope preserves both endpoints.
+        let mut main = Vec::new();
+        let mut best = usize::MAX;
+        for offset in [0., 0.12, -0.12, 0.24, -0.24, 0.34, -0.34] {
+            let candidate: Vec<_> = (0..=self.rows.len())
+                .map(|i| {
+                    let y = self.rise * i as f64;
+                    let t = y / h;
+                    let x = root
+                        + (crown - root) * t
+                        + swing * (t * TAU * bends + phase).sin() * (PI * t).sin()
+                        + ripple * (y * freq + phase).sin()
+                        + offset * w.min(h) * (PI * t).sin();
+                    [x.clamp(w * 0.07, w * 0.93), y]
+                })
+                .collect();
+            let outside = candidate.iter().step_by(3).filter(|&&p| !inside(p)).count();
+            if outside < best {
+                best = outside;
+                main = candidate;
+            }
+            if best == 0 {
+                break;
+            }
+        }
+        (main, root, side)
+    }
+
+    fn grow(mut self, rng: &mut impl FnMut() -> f64, inside: impl Fn(Vec2) -> bool) -> Vec<Seg> {
+        let (main, root, side) = self.midrib(rng, inside);
+        let w = self.w;
+        self.commit(&main, 0);
+        // Independent, staggered buds on each side instead of mirrored ribs.
+        let panel = self.layout == Layout::Panel;
+        let main_buds = self.buds.len();
+        let (mut next, spacing, basal_attempts) = if panel {
+            (
+                [rand_range(rng, 0.31, 0.62), rand_range(rng, 1.14, 1.58)],
+                (1.85, 2.81),
+                6.,
+            )
+        } else {
+            (
+                [rand_range(rng, 0.32, 0.72), rand_range(rng, 1.18, 1.67)],
+                (2.6, 4.8),
+                4.,
+            )
+        };
+        if side > 0. {
+            next.swap(0, 1);
+        }
+        let mut last_y = -1.;
+        for i in 0..main_buds {
+            let bud = self.buds[i];
+            for (k, y) in next.iter_mut().enumerate() {
+                if bud.p[1] - last_y < 0.56 || bud.p[1] < *y {
+                    continue;
+                }
+                let sign = if k == 0 { -1. } else { 1. };
+                for _ in 0..4 {
+                    if let Some(path) = self.shoot(bud, sign, 1, rng) {
+                        self.commit(&path, 1);
+                        last_y = bud.p[1];
+                        *y = bud.p[1] + rand_range(rng, spacing.0, spacing.1);
+                        break;
+                    }
+                }
+            }
+        }
+        // Give the laterals first choice of space. Allowing every bud on
+        // the trunk to compete here obscures it with short, heavy forks.
+        let reserved = if panel {
+            self.buds.drain(..main_buds).collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
+        // Fill the space under the basal branches from the bottom frame.
+        for _ in 0..(w * basal_attempts).min(200.) as usize {
+            let x = rng() * w;
+            let sign =
+                if rng() < 0.24 { -1. } else { 1. } * wrap_dx(x - root, self.period).signum();
+            let bud = Bud {
+                p: [x, 0.],
+                outgoing: 0.,
+                incoming: 0.,
+                order: 1,
+            };
+            if let Some(path) = self.shoot(bud, sign, 2, rng) {
+                self.commit(&path, 2);
+            }
+        }
+        // Work one generation at a time. Random bud order avoids a regular
+        // ladder, while the fixed pass count bounds work on dense panels.
+        for _ in 0..5 {
+            let mut buds = std::mem::take(&mut self.buds);
+            if buds.is_empty() {
+                break;
+            }
+            while !buds.is_empty() {
+                let i = (rng() * buds.len() as f64) as usize;
+                let bud = buds.swap_remove(i);
+                let sign = if rng() < 0.5 { -1. } else { 1. };
+                for k in 0..4 {
+                    let side = if k % 2 == 0 { sign } else { -sign };
+                    let order = (bud.order + 1).max(2);
+                    if let Some(path) = self.shoot(bud, side, order, rng) {
+                        self.commit(&path, order);
+                        break;
+                    }
+                }
+            }
+        }
+        // A large gap may remain on the inside of a bend. Only bridge it
+        // if a full lateral fits, and keep the bridge at the finer weight.
+        for bud in reserved {
+            for side in [-1., 1.] {
+                if let Some(path) = self.shoot(bud, side, 1, rng) {
+                    self.commit(&path, 2);
+                }
+            }
+        }
+        self.segments
+    }
+}
+
+/// Exact per-chain `(d1, d2)` SDF grid: tracks the closest chain `(d1, c1)` and
+/// the closest *distinct* chain `d2` at every pixel. Consecutive segments of the
+/// same vein merge with exact `min` (zero bloat), and `smin(d1, d2, k)` is applied
+/// once at resolution time to form clean webbed junctions.
+struct SdfGrid {
+    x0: f64,
+    y0: f64,
+    dx: f64,
+    dy: f64,
+    nx: usize,
+    ny: usize,
+    periodic_x: bool,
+    wrap_w: f64,
+    d1: Vec<f32>,
+    d2: Vec<f32>,
+    c1: Vec<u16>,
+    /// Resolved scalar field `smin(smin(d1, d2, k_vein), d_frame, k_frame)`.
+    field: Vec<f32>,
+}
+
+impl SdfGrid {
+    fn new(
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        y1: f64,
+        target_res: f64,
+        max_cells: usize,
+        periodic_x: bool,
+    ) -> Self {
+        let w = (x1 - x0).max(1e-3);
+        let h = (y1 - y0).max(1e-3);
+        let mut res = target_res.max(1e-3);
+        let est = (w / res + 1.0) * (h / res + 1.0);
+        if est > max_cells as f64 {
+            res *= (est / max_cells as f64).sqrt();
+        }
+        let nx = if periodic_x {
+            (w / res).round().clamp(16.0, 2000.0) as usize
+        } else {
+            (w / res).ceil().clamp(16.0, 2000.0) as usize + 1
+        };
+        let ny = (h / res).ceil().clamp(16.0, 2000.0) as usize + 1;
+        let dx = if periodic_x {
+            w / nx as f64
+        } else {
+            w / (nx - 1) as f64
+        };
+        let dy = h / (ny - 1) as f64;
+        let n = nx * ny;
+        Self {
+            x0,
+            y0,
+            dx,
+            dy,
+            nx,
+            ny,
+            periodic_x,
+            wrap_w: if periodic_x { w } else { 0.0 },
+            d1: vec![1e4_f32; n],
+            d2: vec![1e4_f32; n],
+            c1: vec![NO_CHAIN; n],
+            field: vec![1e4_f32; n],
+        }
+    }
+
+    fn splat_segment(&mut self, seg: Seg, influence_pad: f64) {
+        let rmax = seg.ra.max(seg.rb);
+        let pad = rmax + influence_pad + self.dx.max(self.dy) * 2.0 + 1.0;
+
+        let min_y = seg.ay.min(seg.by) - pad;
+        let max_y = seg.ay.max(seg.by) + pad;
+        let iy0 = ((min_y - self.y0) / self.dy).floor().max(0.0) as usize;
+        let iy1 =
+            (((max_y - self.y0) / self.dy).ceil() as isize).clamp(0, self.ny as isize - 1) as usize;
+        if iy0 > iy1 {
+            return;
+        }
+
+        let bax = wrap_dx(seg.bx - seg.ax, self.wrap_w);
+        let bay = seg.by - seg.ay;
+        let ax = wrap_x(seg.ax, self.x0, self.wrap_w);
+        let bx = ax + bax;
+        let l2 = (bax * bax + bay * bay) as f32;
+        let ax_f = ax as f32;
+        let ay_f = seg.ay as f32;
+        let bax_f = bax as f32;
+        let bay_f = bay as f32;
+        let ra_f = seg.ra as f32;
+        let dr_f = (seg.rb - seg.ra) as f32;
+        let ch = seg.chain;
+
+        let min_x = ax.min(bx) - pad;
+        let max_x = ax.max(bx) + pad;
+        let ix0_i = ((min_x - self.x0) / self.dx).floor() as isize;
+        let ix1_i = ((max_x - self.x0) / self.dx).ceil() as isize;
+
+        let (start_x, end_x) = if self.periodic_x {
+            if (ix1_i - ix0_i + 1) as usize >= self.nx {
+                (0isize, self.nx as isize - 1)
+            } else {
+                (ix0_i, ix1_i)
+            }
+        } else {
+            (ix0_i.max(0), ix1_i.min(self.nx as isize - 1))
+        };
+        if start_x > end_x {
+            return;
+        }
+
+        for iy in iy0..=iy1 {
+            let y = (self.y0 + iy as f64 * self.dy) as f32;
+            let pay = y - ay_f;
+            let row = iy * self.nx;
+            for ix_i in start_x..=end_x {
+                let (ix, x) = if self.periodic_x {
+                    let wrapped = ix_i.rem_euclid(self.nx as isize) as usize;
+                    let x_raw = self.x0 + ix_i as f64 * self.dx;
+                    (wrapped, x_raw as f32)
+                } else {
+                    (ix_i as usize, (self.x0 + ix_i as f64 * self.dx) as f32)
+                };
+                let pax = x - ax_f;
+                let sd = if l2 < 1e-10 {
+                    pax.hypot(pay) - ra_f.max(ra_f + dr_f)
+                } else {
+                    let t = ((pax * bax_f + pay * bay_f) / l2).clamp(0.0, 1.0);
+                    let dx = pax - bax_f * t;
+                    let dy = pay - bay_f * t;
+                    dx.hypot(dy) - (ra_f + dr_f * t)
+                };
+                let idx = row + ix;
+                let cur_c1 = self.c1[idx];
+                if cur_c1 == ch {
+                    if sd < self.d1[idx] {
+                        self.d1[idx] = sd;
+                    }
+                } else if sd < self.d1[idx] {
+                    if cur_c1 != NO_CHAIN && self.d1[idx] < self.d2[idx] {
+                        self.d2[idx] = self.d1[idx];
+                    }
+                    self.d1[idx] = sd;
+                    self.c1[idx] = ch;
+                } else if sd < self.d2[idx] {
+                    self.d2[idx] = sd;
+                }
+            }
+        }
+    }
+
+    // Span catches large openings. The perimeter/area ratio also catches
+    // a narrow slit that curls back on itself inside a short bounding box.
+    fn divide_openings(
+        &mut self,
+        loops: &[Vec<Vec2>],
+        size: f64,
+        radius: f64,
+        mut chain: u16,
+        blend: f32,
+        rng: &mut impl FnMut() -> f64,
+    ) -> Option<u16> {
+        let initial = chain;
+        for lp in loops {
+            let shape = Aperture::measure(lp);
+            // SolidCraft projects a cylindrical pocket along a single radial
+            // axis. Constrain its circumferential span even across the seam.
+            let b = bounds(lp);
+            let wide = self.periodic_x && b.u_max - b.u_min > 1.2 * self.wrap_w / TAU;
+            let oversized = shape.area > 1.88 * size * size
+                || shape.length > 2.57 * size
+                || (shape.slenderness > 6.85 && shape.length > 1.23 * size);
+            if !wide && !oversized {
+                continue;
+            }
+            let along = if wide { [1., 0.] } else { shape.axis };
+            let across = [-along[1], along[0]];
+            let (lo, hi) = lp
+                .iter()
+                .map(|&p| dot2(p, along))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            // Angle each connection into its parent instead of cutting a
+            // straight rung. A slight bow eases the join at the other end.
+            let offset = dot2(shape.center, across);
+            let middle =
+                dot2(shape.center, along).clamp(lo + 0.4 * (hi - lo), hi - 0.4 * (hi - lo));
+            let outward =
+                (shape.center[0] - self.x0 - 0.5 * self.dx * (self.nx - 1) as f64).signum();
+            let mut best = f64::INFINITY;
+            let mut bridge = None;
+            // Try several oblique connections around the waist. Prefer a
+            // short crossing with room for a usable opening on both sides.
+            let mut hits = Vec::new();
+            for j in 0..if wide { 3 } else { 9 } {
+                let mid = middle + (hi - lo) * ((j % 3) as f64 - 1.) * 0.09;
+                let slope = if wide {
+                    0.
+                } else {
+                    let sign = if along[0].abs() > 0.62 {
+                        (along[0] * along[1]).signum()
+                    } else {
+                        -outward
+                    };
+                    match j / 3 {
+                        0 => sign * rand_range(rng, 0.67, 1.02),
+                        1 => sign * rand_range(rng, 1.16, 1.7),
+                        _ => -sign * rand_range(rng, 0.65, 1.32),
+                    }
+                };
+                let axis = |v: f64| mid + slope * (v - offset);
+                hits.clear();
+                let mut low = 0.0_f64;
+                let mut high = 0.0_f64;
+                for (a, b) in edges2(lp) {
+                    let va = dot2(a, across);
+                    let vb = dot2(b, across);
+                    let da = dot2(a, along) - axis(va);
+                    let db = dot2(b, along) - axis(vb);
+                    low = low.min(da);
+                    high = high.max(da);
+                    if (da > 0.) != (db > 0.) {
+                        hits.push((va + (vb - va) * da / (da - db), sub2(b, a)));
+                    }
+                }
+                if hits.len() != 2 {
+                    continue;
+                }
+                let v0 = hits[0].0.min(hits[1].0);
+                let v1 = hits[0].0.max(hits[1].0);
+                let length = (v1 - v0) * slope.hypot(1.);
+                let direction = add2(across, along.map(|d| slope * d));
+                let backward = direction[0] * direction[1] * outward < 0.;
+                let turn = |k: usize| {
+                    let v = hits[k].1;
+                    let cosine = (dot2(v, direction) / (len2(v) * slope.hypot(1.)).max(1e-8)).abs();
+                    // A crossing close to perpendicular makes a rectangular
+                    // rung. Grazing the border produces a long pointed slit.
+                    (cosine - 0.65).abs()
+                };
+                let cost = 0.63 * length
+                    + 0.35 * (high + low).abs()
+                    + 0.38 * (mid - middle).abs()
+                    + size * (0.72 * (turn(0) + turn(1)) + if backward { 0.62 } else { 0. });
+                if cost < best {
+                    best = cost;
+                    bridge = Some((mid, slope, v0, v1));
+                }
+            }
+            if let Some((mid, slope, v0, v1)) = bridge {
+                let axis = |v: f64| mid + slope * (v - offset);
+                if v1 - v0 < 1e-6 {
+                    continue;
+                }
+                // Keep Y monotone even on the inside of the arc.
+                let rise = (across[1] + slope * along[1]).abs();
+                let max_bend = 0.95 * rise / (PI * along[1].abs().max(1e-8));
+                let bend = (v1 - v0)
+                    * rand_range(rng, 0.16, 0.26).min(max_bend)
+                    * if rng() < 0.5 { -1. } else { 1. };
+                let point = |t: f64| {
+                    let v = v0 + t * (v1 - v0);
+                    let u = axis(v) + bend * (t * PI).sin();
+                    add2(along.map(|c| c * u), across.map(|c| c * v))
+                };
+                let mut a = point(0.);
+                for step in 1..=8 {
+                    let b = point(step as f64 / 8.);
+                    self.splat_segment(
+                        Seg {
+                            ax: a[0],
+                            ay: a[1],
+                            bx: b[0],
+                            by: b[1],
+                            ra: radius,
+                            rb: radius,
+                            chain,
+                        },
+                        f64::from(blend),
+                    );
+                    a = b;
+                }
+                chain += 1;
+            }
+        }
+        (chain != initial).then_some(chain)
+    }
+
+    fn resolve_rect_frame(&mut self, margin: f64, smin_k: f32, frame_k: f32) {
+        let w = if self.periodic_x {
+            self.wrap_w
+        } else {
+            (self.nx - 1) as f64 * self.dx
+        };
+        let h = (self.ny - 1) as f64 * self.dy;
+        let x_hi = self.x0 + w;
+        let y_hi = self.y0 + h;
+        for iy in 0..self.ny {
+            let y = self.y0 + iy as f64 * self.dy;
+            let dy_wall = (y - (self.y0 + margin)).min((y_hi - margin) - y);
+            let row = iy * self.nx;
+            for ix in 0..self.nx {
+                let idx = row + ix;
+                let d_frame = if self.periodic_x {
+                    dy_wall
+                } else {
+                    let x = self.x0 + ix as f64 * self.dx;
+                    let dx_wall = (x - (self.x0 + margin)).min((x_hi - margin) - x);
+                    dx_wall.min(dy_wall)
+                } as f32;
+                let dv = smin_f32(self.d1[idx], self.d2[idx], smin_k);
+                self.field[idx] = smin_f32(dv, d_frame, frame_k);
+            }
+        }
+    }
+
+    fn polygon_frame(
+        &self,
+        outer: &[Vec2],
+        holes: &[Vec<Vec2>],
+        margin: f64,
+        frame_k: f32,
+        max_band: f64,
+    ) -> Vec<f32> {
+        let n = self.nx * self.ny;
+        let mut d_outer_unsigned = vec![max_band as f32; n];
+        let band_pad = margin + frame_k as f64 + max_band;
+        splat_poly_unsigned_dist(self, outer, band_pad, &mut d_outer_unsigned);
+
+        let mut x_hits = Vec::with_capacity(32);
+        let mut d_frame = vec![-1e3_f32; n];
+        for iy in 0..self.ny {
+            let y = self.y0 + iy as f64 * self.dy;
+            scanline_intersections(outer, y, &mut x_hits);
+            let row = iy * self.nx;
+            let mut hit_idx = 0usize;
+            let mut inside = false;
+            for ix in 0..self.nx {
+                let x = self.x0 + ix as f64 * self.dx;
+                while hit_idx < x_hits.len() && x_hits[hit_idx] <= x {
+                    inside = !inside;
+                    hit_idx += 1;
+                }
+                let udist = d_outer_unsigned[row + ix] as f64;
+                let sdist = if inside { udist } else { -udist };
+                d_frame[row + ix] = (sdist - margin) as f32;
+            }
+        }
+
+        if !holes.is_empty() {
+            let mut d_hole_unsigned = vec![max_band as f32; n];
+            for hole in holes {
+                if hole.len() < 3 {
+                    continue;
+                }
+                d_hole_unsigned.fill(max_band as f32);
+                splat_poly_unsigned_dist(self, hole, band_pad, &mut d_hole_unsigned);
+                for iy in 0..self.ny {
+                    let y = self.y0 + iy as f64 * self.dy;
+                    scanline_intersections(hole, y, &mut x_hits);
+                    let row = iy * self.nx;
+                    let mut hit_idx = 0usize;
+                    let mut inside_hole = false;
+                    for ix in 0..self.nx {
+                        let x = self.x0 + ix as f64 * self.dx;
+                        while hit_idx < x_hits.len() && x_hits[hit_idx] <= x {
+                            inside_hole = !inside_hole;
+                            hit_idx += 1;
+                        }
+                        let udist = d_hole_unsigned[row + ix] as f64;
+                        let s_outside = if inside_hole { -udist } else { udist };
+                        let dh = (s_outside - margin) as f32;
+                        if dh < d_frame[row + ix] {
+                            d_frame[row + ix] = dh;
+                        }
+                    }
+                }
+            }
+        }
+
+        d_frame
+    }
+
+    fn extract_contours(&self) -> Vec<Vec<Vec2>> {
+        let nx = self.nx;
+        let ny = self.ny;
+        let n_cells_x = if self.periodic_x { nx } else { nx - 1 };
+        let stride = nx * ny;
+        let mut next_edge = vec![u32::MAX; 2 * stride];
+        let mut edge_pt = vec![[0.0_f32; 2]; 2 * stride];
+
+        let x0 = self.x0;
+        let y0 = self.y0;
+        let dx = self.dx;
+        let dy = self.dy;
+        let set_h = |edge_pt: &mut [[f32; 2]], iy: usize, ix: usize, v0: f32, v1: f32| -> u32 {
+            let id = iy * nx + ix;
+            let t = if (v0 - v1).abs() > 1e-8 {
+                (v0 / (v0 - v1)).clamp(1e-4, 1.0 - 1e-4)
+            } else {
+                0.5
+            };
+            edge_pt[id] = [
+                (x0 + (ix as f64 + t as f64) * dx) as f32,
+                (y0 + iy as f64 * dy) as f32,
+            ];
+            id as u32
+        };
+        let set_v = |edge_pt: &mut [[f32; 2]], iy: usize, ix: usize, v0: f32, v1: f32| -> u32 {
+            let id = stride + iy * nx + ix;
+            let t = if (v0 - v1).abs() > 1e-8 {
+                (v0 / (v0 - v1)).clamp(1e-4, 1.0 - 1e-4)
+            } else {
+                0.5
+            };
+            edge_pt[id] = [
+                (x0 + ix as f64 * dx) as f32,
+                (y0 + (iy as f64 + t as f64) * dy) as f32,
+            ];
+            id as u32
+        };
+
+        for iy in 0..(ny - 1) {
+            let r0 = iy * nx;
+            let r1 = (iy + 1) * nx;
+            for ix in 0..n_cells_x {
+                let ix1 = if ix + 1 < nx { ix + 1 } else { 0 };
+                let v0 = self.field[r0 + ix];
+                let v1 = self.field[r0 + ix1];
+                let v2 = self.field[r1 + ix1];
+                let v3 = self.field[r1 + ix];
+                let mask = (u8::from(v0 > 0.0))
+                    | (u8::from(v1 > 0.0) << 1)
+                    | (u8::from(v2 > 0.0) << 2)
+                    | (u8::from(v3 > 0.0) << 3);
+                if mask == 0 || mask == 15 {
+                    continue;
+                }
+                let segs: &[(u8, u8)] = match mask {
+                    1 => &[(3, 0)],
+                    2 => &[(0, 1)],
+                    3 => &[(3, 1)],
+                    4 => &[(1, 2)],
+                    5 => {
+                        if v0 + v1 + v2 + v3 > 0.0 {
+                            &[(3, 2), (1, 0)]
+                        } else {
+                            &[(3, 0), (1, 2)]
+                        }
+                    }
+                    6 => &[(0, 2)],
+                    7 => &[(3, 2)],
+                    8 => &[(2, 3)],
+                    9 => &[(2, 0)],
+                    10 => {
+                        if v0 + v1 + v2 + v3 > 0.0 {
+                            &[(0, 3), (2, 1)]
+                        } else {
+                            &[(0, 1), (2, 3)]
+                        }
+                    }
+                    11 => &[(2, 1)],
+                    12 => &[(1, 3)],
+                    13 => &[(1, 0)],
+                    14 => &[(0, 3)],
+                    _ => continue,
+                };
+                let mut edge_id = |e: u8| -> u32 {
+                    match e {
+                        0 => set_h(&mut edge_pt, iy, ix, v0, v1),
+                        1 => set_v(&mut edge_pt, iy, ix1, v1, v2),
+                        2 => set_h(&mut edge_pt, iy + 1, ix, v3, v2),
+                        _ => set_v(&mut edge_pt, iy, ix, v0, v3),
+                    }
+                };
+                for &(a, b) in segs {
+                    let ea = edge_id(a);
+                    let eb = edge_id(b);
+                    next_edge[ea as usize] = eb;
+                }
+            }
+        }
+
+        let mut visited = vec![false; 2 * stride];
+        let mut loops = Vec::new();
+        for start in 0..(2 * stride) {
+            if visited[start] || next_edge[start] == u32::MAX {
+                continue;
+            }
+            let mut loop_pts = Vec::with_capacity(32);
+            let mut cur = start as u32;
+            let mut closed = false;
+            while cur != u32::MAX && !visited[cur as usize] {
+                visited[cur as usize] = true;
+                let p = edge_pt[cur as usize];
+                loop_pts.push([p[0] as f64, p[1] as f64]);
+                cur = next_edge[cur as usize];
+                if cur == start as u32 {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed || loop_pts.len() < 4 {
+                continue;
+            }
+            if self.periodic_x && self.wrap_w > 0.0 {
+                for i in 1..loop_pts.len() {
+                    let prev_x = loop_pts[i - 1][0];
+                    let dx = wrap_dx(loop_pts[i][0] - prev_x, self.wrap_w);
+                    loop_pts[i][0] = prev_x + dx;
+                }
+                let close_dx = (loop_pts[0][0] - loop_pts.last().unwrap()[0]).abs();
+                if close_dx > self.wrap_w * 0.4 {
+                    continue;
+                }
+                let mean_x = loop_pts.iter().map(|p| p[0]).sum::<f64>() / loop_pts.len() as f64;
+                let x_hi = self.x0 + self.wrap_w;
+                let shift = if mean_x < self.x0 {
+                    ((self.x0 - mean_x) / self.wrap_w).ceil() * self.wrap_w
+                } else if mean_x >= x_hi {
+                    -((mean_x - x_hi) / self.wrap_w).floor() * self.wrap_w - self.wrap_w
+                } else {
+                    0.0
+                };
+                if shift.abs() > 1e-6 {
+                    for p in &mut loop_pts {
+                        p[0] += shift;
+                    }
+                }
+            }
+            loops.push(loop_pts);
+        }
+        loops
+    }
+}
+
+fn scanline_intersections(poly: &[Vec2], y: f64, out: &mut Vec<f64>) {
+    out.clear();
+    let n = poly.len();
+    for i in 0..n {
+        let [ax, ay] = poly[i];
+        let [bx, by] = poly[(i + 1) % n];
+        if (ay > y) != (by > y) {
+            let t = (y - ay) / (by - ay);
+            out.push(ax + t * (bx - ax));
+        }
+    }
+    out.sort_by(f64::total_cmp);
+}
+
+fn splat_poly_unsigned_dist(grid: &SdfGrid, poly: &[Vec2], pad: f64, dist_buf: &mut [f32]) {
+    let n = poly.len();
+    for i in 0..n {
+        let [ax, ay] = poly[i];
+        let [bx, by] = poly[(i + 1) % n];
+        let ix0 = ((ax.min(bx) - pad - grid.x0) / grid.dx).floor().max(0.0) as usize;
+        let ix1 = (((ax.max(bx) + pad - grid.x0) / grid.dx).ceil() as isize)
+            .clamp(0, grid.nx as isize - 1) as usize;
+        let iy0 = ((ay.min(by) - pad - grid.y0) / grid.dy).floor().max(0.0) as usize;
+        let iy1 = (((ay.max(by) + pad - grid.y0) / grid.dy).ceil() as isize)
+            .clamp(0, grid.ny as isize - 1) as usize;
+        if ix0 > ix1 || iy0 > iy1 {
+            continue;
+        }
+        let ax_f = ax as f32;
+        let ay_f = ay as f32;
+        let bax_f = (bx - ax) as f32;
+        let bay_f = (by - ay) as f32;
+        let l2 = bax_f * bax_f + bay_f * bay_f;
+        for iy in iy0..=iy1 {
+            let y = (grid.y0 + iy as f64 * grid.dy) as f32;
+            let pay = y - ay_f;
+            let row = iy * grid.nx;
+            for ix in ix0..=ix1 {
+                let x = (grid.x0 + ix as f64 * grid.dx) as f32;
+                let pax = x - ax_f;
+                let d = if l2 < 1e-10 {
+                    pax.hypot(pay)
+                } else {
+                    let t = ((pax * bax_f + pay * bay_f) / l2).clamp(0.0, 1.0);
+                    (pax - bax_f * t).hypot(pay - bay_f * t)
+                };
+                let cell = &mut dist_buf[row + ix];
+                if d < *cell {
+                    *cell = d;
+                }
+            }
+        }
+    }
+}
+
+fn chaikin_closed(poly: &[Vec2], iters: usize) -> Vec<Vec2> {
+    let mut cur = poly.to_vec();
+    for _ in 0..iters {
+        let n = cur.len();
+        if n < 3 {
+            break;
+        }
+        let mut nxt = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let [x0, y0] = cur[i];
+            let [x1, y1] = cur[(i + 1) % n];
+            nxt.push([0.75 * x0 + 0.25 * x1, 0.75 * y0 + 0.25 * y1]);
+            nxt.push([0.25 * x0 + 0.75 * x1, 0.25 * y0 + 0.75 * y1]);
+        }
+        cur = nxt;
+    }
+    cur
+}
+
+fn rdp_open(pts: &[Vec2], eps: f64, out: &mut Vec<Vec2>) {
+    if pts.len() <= 2 {
+        out.push(pts[0]);
+        return;
+    }
+    let [ax, ay] = pts[0];
+    let [bx, by] = *pts.last().unwrap();
+    let dx = bx - ax;
+    let dy = by - ay;
+    let l2 = dx * dx + dy * dy;
+    let mut max_d2 = -1.0;
+    let mut split = 0usize;
+    for (i, &[px, py]) in pts.iter().enumerate().skip(1).take(pts.len() - 2) {
+        let d2 = if l2 < 1e-12 {
+            (px - ax).powi(2) + (py - ay).powi(2)
+        } else {
+            let t = (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0);
+            (px - (ax + t * dx)).powi(2) + (py - (ay + t * dy)).powi(2)
+        };
+        if d2 > max_d2 {
+            max_d2 = d2;
+            split = i;
+        }
+    }
+    if max_d2 > eps * eps {
+        rdp_open(&pts[..=split], eps, out);
+        rdp_open(&pts[split..], eps, out);
+    } else {
+        out.push(pts[0]);
+    }
+}
+
+fn rdp_closed(poly: &[Vec2], eps: f64) -> Vec<Vec2> {
+    let n = poly.len();
+    if n <= 5 {
+        return poly.to_vec();
+    }
+    let p0 = poly[0];
+    let mut far = 1;
+    let mut best_d2 = -1.0;
+    for (i, &p) in poly.iter().enumerate().skip(1) {
+        let d2 = dist_sq2(p, p0);
+        if d2 > best_d2 {
+            best_d2 = d2;
+            far = i;
+        }
+    }
+    let mut res = Vec::with_capacity(16);
+    rdp_open(&poly[..=far], eps, &mut res);
+    let mut second = Vec::with_capacity(n - far + 1);
+    second.extend_from_slice(&poly[far..]);
+    second.push(poly[0]);
+    rdp_open(&second, eps, &mut res);
+    if res.len() >= 3 { res } else { poly.to_vec() }
+}
+
+/// Convert a simplified closed polygon into an exact tangent circular-arc
+/// `LWPOLYLINE` outline (`arc_outline`) plus smoothly sampled probe vertices.
+fn round_to_arc_outline(poly: &[Vec2], radius_frac: f64, tolerance: f64) -> Outline {
+    let n = poly.len();
+    if n < 3 {
+        return (vec![], vec![]);
+    }
+    let mut edges = Vec::with_capacity(n);
+    for i in 0..n {
+        let p0 = poly[i];
+        let p1 = poly[(i + 1) % n];
+        let d = sub2(p1, p0);
+        edges.push((d, len2(d)));
+    }
+
+    let mut trim = vec![0.0_f64; n];
+    let mut turn_info = vec![(0.0_f64, 0.0_f64); n];
+    for i in 0..n {
+        let (e0, l0) = edges[(i + n - 1) % n];
+        let (e1, l1) = edges[i];
+        if l0 < 1e-5 || l1 < 1e-5 {
+            continue;
+        }
+        let u0 = [-e0[0] / l0, -e0[1] / l0];
+        let u1 = [e1[0] / l1, e1[1] / l1];
+        let dot = dot2(u0, u1).clamp(-1.0, 1.0);
+        let theta = dot.acos();
+        if theta < 0.08 || (PI - theta) < 0.05 {
+            continue;
+        }
+        let cross = e0[0] * e1[1] - e0[1] * e1[0];
+        if cross.abs() < 1e-9 {
+            continue;
+        }
+        trim[i] = l0.min(l1) * radius_frac;
+        turn_info[i] = (theta, cross.signum());
+    }
+
+    for i in 0..n {
+        let l = edges[i].1;
+        let next = (i + 1) % n;
+        let sum = trim[i] + trim[next];
+        if sum > 0.96 * l && sum > 1e-9 {
+            let scale = 0.96 * l / sum;
+            trim[i] *= scale;
+            trim[next] *= scale;
+        }
+    }
+
+    let mut raw_outline: Vec<(Vec2, f64)> = Vec::with_capacity(n * 2);
+
+    for i in 0..n {
+        let vi = poly[i];
+        let (e0, l0) = edges[(i + n - 1) % n];
+        let (e1, l1) = edges[i];
+        let d = trim[i];
+        let (theta, sign) = turn_info[i];
+        if d > 0.03 && sign != 0.0 && l0 > 1e-5 && l1 > 1e-5 {
+            let p_in = [vi[0] - (e0[0] / l0) * d, vi[1] - (e0[1] / l0) * d];
+            let p_out = [vi[0] + (e1[0] / l1) * d, vi[1] + (e1[1] / l1) * d];
+            if len2(sub2(p_out, p_in)) < 0.03 {
+                raw_outline.push((vi, 0.0));
+
+                continue;
+            }
+            let sweep = PI - theta;
+            let bulge = sign * (0.25 * sweep).tan();
+            raw_outline.push((p_in, bulge));
+            raw_outline.push((p_out, 0.0));
+        } else {
+            raw_outline.push((vi, 0.));
+        }
+    }
+    let mut outline: Vec<(Vec2, f64)> = Vec::with_capacity(raw_outline.len());
+    for (pt, bulge) in raw_outline {
+        if let Some(last) = outline.last_mut()
+            && last.1.abs() < 1e-9
+            && dist_sq2(last.0, pt) < 0.035 * 0.035
+        {
+            last.0 = [0.5 * (last.0[0] + pt[0]), 0.5 * (last.0[1] + pt[1])];
+            last.1 = bulge;
+            continue;
+        }
+        outline.push((pt, bulge));
+    }
+    if outline.len() >= 2
+        && outline.last().unwrap().1.abs() < 1e-9
+        && dist_sq2(outline.last().unwrap().0, outline[0].0) < 0.035 * 0.035
+    {
+        let last_pt = outline.pop().unwrap().0;
+        outline[0].0 = [
+            0.5 * (outline[0].0[0] + last_pt[0]),
+            0.5 * (outline[0].0[1] + last_pt[1]),
+        ];
+    }
+
+    let mut sampled = Vec::with_capacity(outline.len() * 2);
+    for (i, &(a, bulge)) in outline.iter().enumerate() {
+        sample_arc(
+            a,
+            outline[(i + 1) % outline.len()].0,
+            bulge,
+            tolerance,
+            &mut sampled,
+        );
+    }
+    (outline, sampled)
+}
+
+// Tessellate the *final* DXF segments, including endpoints moved by the
+// short-edge cleanup. The sagitta of every chord is at most tolerance.
+fn sample_arc(a: Vec2, b: Vec2, bulge: f64, tolerance: f64, out: &mut Vec<Vec2>) {
+    let [dx, dy] = sub2(b, a);
+    if bulge.abs() * dx.hypot(dy) <= 2. * tolerance {
+        out.push(a);
+        return;
+    }
+    let m = [
+        (a[0] + b[0] + bulge * dy) * 0.5,
+        (a[1] + b[1] - bulge * dx) * 0.5,
+    ];
+    let half = bulge / (1. + bulge.hypot(1.));
+    sample_arc(a, m, half, tolerance, out);
+    sample_arc(m, b, half, tolerance, out);
+}
+
+fn web_clear(a: &[Vec2], b: &[Vec2], shift: f64, gap: f64) -> bool {
+    let near = |p, x, y| dist_sq2(p, closest_on_segment2(x, y, p)) < gap * gap;
+    let side =
+        |u: Vec2, v: Vec2, p: Vec2| (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0]);
+    for (p, q) in edges2(a) {
+        let left = p[0].min(q[0]) - gap - shift;
+        let right = p[0].max(q[0]) + gap - shift;
+        let bottom = p[1].min(q[1]) - gap;
+        let top = p[1].max(q[1]) + gap;
+        for (mut x, mut y) in edges2(b) {
+            if x[0].max(y[0]) < left
+                || x[0].min(y[0]) > right
+                || x[1].max(y[1]) < bottom
+                || x[1].min(y[1]) > top
+            {
+                continue;
+            }
+            x[0] += shift;
+            y[0] += shift;
+            if near(p, x, y)
+                || near(q, x, y)
+                || near(x, p, q)
+                || near(y, p, q)
+                || (side(p, q, x) * side(p, q, y) < 0. && side(x, y, p) * side(x, y, q) < 0.)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// Diameter estimate and an isoperimetric measure for fast split decisions.
+// Exact caliper limits are applied after rounding, before emitting any cut.
+struct Aperture {
+    center: Vec2,
+    axis: Vec2,
+    length: f64,
+    area: f64,
+    slenderness: f64,
+}
+
+impl Aperture {
+    // Bound the caliper aspect ratio independently of rotation. The
+    // minimum width occurs perpendicular to a convex hull edge, and the
+    // diameter joins two hull vertices. Chords can undershoot the diameter
+    // of the fitted arcs by at most one sagitta at each end.
+    fn fits(&self, poly: &[Vec2], size: f64, tolerance: f64) -> bool {
+        if self.area < 0.15 * size * size
+            || self.area > 1.95 * size * size
+            || self.slenderness > 7.4
+        {
+            return false;
+        }
+        let hull = convex_hull2(poly);
+        let mut span_sq = 0.0_f64;
+        let mut width = f64::INFINITY;
+        for (a, b) in edges2(&hull) {
+            let d = sub2(b, a);
+            let n = [-d[1], d[0]];
+            let mut height = 0.0_f64;
+            for &p in &hull {
+                span_sq = span_sq.max(dist_sq2(a, p));
+                height = height.max(dot2(sub2(p, a), n));
+            }
+            width = width.min(height / len2(d).max(1e-10));
+        }
+        let length = span_sq.sqrt() + 2. * tolerance;
+        length <= 2.65 * size && length <= 4.8 * width && self.area >= 0.20 * size * length
+    }
+
+    fn measure(lp: &[Vec2]) -> Self {
+        let center = centroid(lp);
+        let far = |a| {
+            lp.iter()
+                .copied()
+                .max_by(|&u, &v| dist_sq2(a, u).total_cmp(&dist_sq2(a, v)))
+                .unwrap()
+        };
+        let a = far(center);
+        let b = far(a);
+        let length = len2(sub2(b, a)).max(1e-8);
+        let axis = sub2(b, a).map(|v| v / length);
+        let area = poly_area2(lp).abs();
+        let perimeter = edges2(lp).map(|(a, b)| len2(sub2(a, b))).sum::<f64>();
+        Self {
+            center,
+            axis,
+            length,
+            area,
+            slenderness: perimeter * perimeter / (4. * area.max(1e-9)),
+        }
+    }
+}
+
+type Outline = (Vec<(Vec2, f64)>, Vec<Vec2>);
+
+fn build_leaf_veins_local(
+    local: Domain2D,
+    layout: Layout,
+    boundary: Option<(&[Vec2], &[Vec<Vec2>])>,
+    spec: &GridSpec,
+    margin: f64,
+) -> Vec<Outline> {
+    let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    let periodic_x = wrap.is_some();
+    let (x0, x1) = wrap.map_or((local.u_min, local.u_max), |w| (-w * 0.5, w * 0.5));
+    let (y0, y1) = (local.v_min, local.v_max);
+    let width = x1 - x0;
+    let height = y1 - y0;
+    let size = spec.size.max(0.4);
+    let web = spec.web.max(0.2);
+    let irr = spec.irregularity.clamp(0.0, 1.0);
+    let eff_w = if periodic_x {
+        width
+    } else {
+        width - 2.0 * margin
+    };
+    let eff_h = height - 2.0 * margin;
+    if eff_w < size * 0.7 || eff_h < size * 0.7 {
+        return vec![];
+    }
+
+    let mut rng = rng_for(spec.seed);
+    // Bound the number of strips and the number of active tips per strip
+    // independently, including on very thin, high-aspect-ratio panels.
+    // Wider fine veins need room on both sides of a fork.
+    let pitch = (size + web * 1.18)
+        .max((width * height / 1250.).sqrt())
+        .max(width / 128.)
+        .max(height / 256.);
+    let pitch_x = pitch * layout.transverse_scale();
+    let inside = |[x, y]: Vec2| {
+        let p = [x0 + x * pitch_x, y0 + y * pitch];
+        boundary.is_none_or(|(outer, holes)| {
+            (point_in_poly2(outer, p) || poly_edge_within_dist2(outer, p, 1e-5))
+                && !holes.iter().any(|hole| point_in_poly2(hole, p))
+        })
+    };
+    let segments = Veins::new(width / pitch_x, height / pitch, layout, irr).grow(&mut rng, inside);
+    let blend = if layout == Layout::Panel { 1.23 } else { 1.08 };
+    let smin_k_fine = (web * blend).min(0.46 * size).max(0.45 * web) as f32;
+    let frame_k_fine = (smin_k_fine * 0.78).max(0.35 * web as f32);
+    let splat_pad_fine = f64::from(smin_k_fine);
+
+    let res_fine = (web * 0.20).clamp(0.16, 0.50);
+    let mut fine = SdfGrid::new(x0, x1, y0, y1, res_fine, MAX_FINE_CELLS, periodic_x);
+    // Keep even the finest connection continuous on a resolution-limited
+    // grid. Otherwise a sub-pixel gap can leave a spur on a large panel.
+    // Allow for grid interpolation and smoothing. The independent
+    // final arc check below enforces the actual minimum.
+    let min_radius = (0.51 * fine.dx.hypot(fine.dy)).max(web * 0.54 + 0.025);
+    let mut next_chain = segments.last().map_or(0, |s| s.chain + 1);
+    for seg in segments {
+        fine.splat_segment(
+            Seg {
+                ax: x0 + seg.ax * pitch_x,
+                ay: y0 + seg.ay * pitch,
+                ra: (seg.ra * web).max(min_radius),
+                bx: x0 + seg.bx * pitch_x,
+                by: y0 + seg.by * pitch,
+                rb: (seg.rb * web).max(min_radius),
+                chain: seg.chain,
+            },
+            splat_pad_fine,
+        );
+    }
+    // Only the vein distances change when adding bridges. Rasterize
+    // the polygon and its cutouts once, including on dense CAD contours.
+    let frame = boundary
+        .map(|(outer, holes)| fine.polygon_frame(outer, holes, margin, frame_k_fine, size * 1.4));
+    let mut pass = 0;
+    let loops = loop {
+        if let Some(dist) = &frame {
+            for (i, &wall) in dist.iter().enumerate() {
+                let dv = smin_f32(fine.d1[i], fine.d2[i], smin_k_fine);
+                fine.field[i] = smin_f32(dv, wall, frame_k_fine);
+            }
+        } else {
+            fine.resolve_rect_frame(margin, smin_k_fine, frame_k_fine);
+        }
+        let loops = fine.extract_contours();
+        if pass == 4 {
+            break loops;
+        }
+        let Some(next) =
+            fine.divide_openings(&loops, size, min_radius, next_chain, smin_k_fine, &mut rng)
+        else {
+            break loops;
+        };
+        next_chain = next;
+        pass += 1;
+    };
+    drop(frame);
+    let min_area = (0.15 * size * size).max(0.50);
+    let rdp_eps = (0.010 * size).clamp(0.03, 0.20).min(0.08 * web);
+
+    let tolerance = (web * 0.005).min(0.012);
+    let gap = web + 2. * tolerance;
+    let mut boxes: Vec<Domain2D> = Vec::with_capacity(loops.len());
+    let mut out: Vec<Outline> = Vec::with_capacity(loops.len());
+    for mut lp in loops {
+        let area = poly_area2(&lp);
+        if area.abs() < min_area {
+            continue;
+        }
+        if area < 0.0 {
+            lp.reverse();
+        }
+
+        let smoothed = chaikin_closed(&rdp_closed(&lp, (size * 0.017).min(0.090 * web)), 3);
+        let simplified = rdp_closed(&smoothed, rdp_eps);
+        if simplified.len() < 3 {
+            continue;
+        }
+        let (arc_outline, sampled) = round_to_arc_outline(&simplified, 0.48, tolerance);
+        if arc_outline.len() < 3 || sampled.len() < 3 {
+            continue;
+        }
+        let shape = Aperture::measure(&sampled);
+        if !shape.fits(&sampled, size, tolerance) {
+            continue;
+        }
+        // Test the finished outlines, not the centreline radius. AABB
+        // rejection keeps the chord checks local, including at the seam.
+        let b = bounds(&sampled);
+        if periodic_x && b.u_max - b.u_min + 2. * tolerance > 1.2 * fine.wrap_w / TAU {
+            continue;
+        }
+        if boxes.iter().zip(&out).any(|(other, (_, vertices))| {
+            if b.v_max + gap < other.v_min || other.v_max + gap < b.v_min {
+                return false;
+            }
+            let dx = 0.5 * (b.u_min + b.u_max - other.u_min - other.u_max);
+            let shift = dx - wrap_dx(dx, fine.wrap_w);
+            b.u_max + gap >= other.u_min + shift
+                && other.u_max + shift + gap >= b.u_min
+                && !web_clear(&sampled, vertices, shift, gap)
+        }) {
+            continue;
+        }
+        boxes.push(b);
+        out.push((arc_outline, sampled));
+    }
+    out
+}
+
+fn candidate_from_outline(
+    arc_outline: Vec<(Vec2, f64)>,
+    vertices: Vec<Vec2>,
+    size: f64,
+) -> CellCandidate {
+    let center = centroid(&vertices);
+    let outer_radius = radius_sq(&vertices, center).sqrt();
+    CellCandidate {
+        kind: CellKind::FreePoly,
+        center,
+        diameter: size,
+        outer_radius,
+        vertices,
+        arc_outline,
+        ..Default::default()
+    }
+}
+
+/// Generate leaf-vein cells inside a rectangular (or periodic cylindrical) domain.
+pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
+    generate_with_boundary(domain, None, spec, margin)
+}
+
+/// Generate leaf-vein cells whose organic SDF frame directly conforms to an
+/// arbitrary outer polygon and interior holes (planar faces with curves or bolt holes).
+pub fn generate_bounded(
+    domain: Domain2D,
+    outer: &[Vec2],
+    holes: &[Vec<Vec2>],
+    spec: &GridSpec,
+    margin: f64,
+) -> Vec<CellCandidate> {
+    let bound = if outer.len() >= 3 {
+        Some((outer, holes))
+    } else {
+        None
+    };
+    generate_with_boundary(domain, bound, spec, margin)
+}
+
+fn generate_with_boundary(
+    domain: Domain2D,
+    boundary: Option<(&[Vec2], &[Vec<Vec2>])>,
+    spec: &GridSpec,
+    margin: f64,
+) -> Vec<CellCandidate> {
+    let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    // Align default growth along the face's longer dimension on non-wrapped faces
+    // so veins ALWAYS flow lengthwise even when SolidCraft's face U-axis is longer than V.
+    let base_dom = boundary.map(|(o, _)| bounds(o)).unwrap_or(domain);
+    let auto_turn = if wrap.is_none()
+        && (base_dom.u_max - base_dom.u_min) > (base_dom.v_max - base_dom.v_min) * 1.15
+    {
+        -PI * 0.5
+    } else {
+        0.0
+    };
+    let angle = if wrap.is_some() {
+        0.0
+    } else {
+        radians(spec.angle_deg) + auto_turn
+    };
+    let center = [
+        if wrap.is_some() {
+            0.0
+        } else {
+            (base_dom.u_min + base_dom.u_max) * 0.5
+        },
+        (base_dom.v_min + base_dom.v_max) * 0.5,
+    ];
+
+    let to_local = |p: Vec2| -> Vec2 {
+        let d = sub2(p, center);
+        if angle.abs() < 1e-6 {
+            d
+        } else {
+            rot2(d, -angle)
+        }
+    };
+    let from_local = |p: Vec2| -> Vec2 {
+        let r = if angle.abs() < 1e-6 {
+            p
+        } else {
+            rot2(p, angle)
+        };
+        add2(center, r)
+    };
+
+    let (local_outer, local_holes, local_dom) = if let Some((outer, holes)) = boundary {
+        let lo: Vec<Vec2> = outer.iter().copied().map(to_local).collect();
+        let lh: Vec<Vec<Vec2>> = holes
+            .iter()
+            .map(|h| h.iter().copied().map(to_local).collect())
+            .collect();
+        let b = bounds(&lo);
+        (Some(lo), lh, b)
+    } else {
+        let Domain2D {
+            u_min,
+            u_max,
+            v_min,
+            v_max,
+        } = domain;
+        let corners = [
+            [u_min, v_min],
+            [u_max, v_min],
+            [u_max, v_max],
+            [u_min, v_max],
+        ]
+        .map(to_local);
+        let border = (wrap.is_none() && angle.sin().abs() > 1e-6 && angle.cos().abs() > 1e-6)
+            .then(|| corners.to_vec());
+        (border, vec![], bounds(&corners))
+    };
+
+    let bound_ref = local_outer.as_deref().map(|o| (o, local_holes.as_slice()));
+    // Classify before rotating the growth axis. Area also handles CAD
+    // edges split into collinear segments and slightly rounded corners.
+    let box_area = (base_dom.u_max - base_dom.u_min) * (base_dom.v_max - base_dom.v_min);
+    let layout = if wrap.is_some() {
+        Layout::Wrapped
+    } else if boundary.is_none_or(|(outer, _)| poly_area2(outer).abs() >= 0.98 * box_area) {
+        Layout::Panel
+    } else {
+        Layout::Contour
+    };
+    let raw = build_leaf_veins_local(local_dom, layout, bound_ref, spec, margin);
+
+    let need_xform = angle.abs() >= 1e-6 || center != [0.0; 2];
+    raw.into_iter()
+        .map(|(mut arc_outline, mut vertices)| {
+            if need_xform {
+                for (p, _) in &mut arc_outline {
+                    *p = from_local(*p);
+                }
+                for p in &mut vertices {
+                    *p = from_local(*p);
+                }
+            }
+            candidate_from_outline(arc_outline, vertices, spec.size)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sketch;
+
+    fn rect_domain(w: f64, h: f64) -> Domain2D {
+        Domain2D {
+            u_min: 0.0,
+            u_max: w,
+            v_min: 0.0,
+            v_max: h,
+        }
+    }
+
+    #[test]
+    fn vein_network_is_closed_and_has_one_tapered_root() {
+        let (w, h) = (12., 20.);
+        for (layout, seed) in [Layout::Panel, Layout::Contour, Layout::Wrapped]
+            .into_iter()
+            .flat_map(|layout| (0..16).map(move |seed| (layout, seed)))
+        {
+            let wrap = layout == Layout::Wrapped;
+            let period = if wrap { w } else { 0. };
+            let irr = (seed % 3) as f64 * 0.5;
+            let veins = Veins::new(w, h, layout, irr).grow(&mut rng_for(seed), |_| true);
+            let curves: Vec<_> = veins.chunk_by(|a, b| a.chain == b.chain).collect();
+            assert_eq!(
+                curves
+                    .iter()
+                    .filter(|c| c[0].ay == 0. && c[0].ra > 1.)
+                    .count(),
+                1
+            );
+            let trunk = curves[0];
+            assert!(trunk[0].ra > 2. * trunk.last().unwrap().rb);
+            assert!(curves.iter().any(|c| (0.68..1.25).contains(&c[0].ra)));
+            assert!(curves.iter().any(|c| c[0].ra < 0.62));
+            let mut forks = 0;
+            let mut joins = 0;
+            let heading = |s: &Seg| (layout.transverse_scale() * (s.bx - s.ax)).atan2(s.by - s.ay);
+            for curve in curves {
+                // No growth step can run back down the panel.
+                for s in curve {
+                    assert!(s.by > s.ay && s.ra >= s.rb && s.rb >= 0.5);
+                }
+                let first = curve[0];
+                if first.ay > 0. {
+                    let parent = veins
+                        .iter()
+                        .find(|s| {
+                            s.chain < first.chain
+                                && s.ay == first.ay
+                                && wrap_dx(s.ax - first.ax, period).abs() < 1e-8
+                        })
+                        .expect("a fork must start on an older vein");
+                    let angle = (heading(&first) - heading(parent)).abs().to_degrees();
+                    assert!(
+                        (26.0..70.0).contains(&angle),
+                        "seed {seed}: {angle} degree fork"
+                    );
+                    forks += 1;
+                }
+                let last = curve.last().unwrap();
+                if last.by >= h - 1e-8 || (!wrap && last.bx.min(w - last.bx) < 1e-8) {
+                    continue;
+                }
+                // Interior ends must meet the older segment itself, including
+                // across the seam. A near miss hidden by web thickness fails.
+                assert!(
+                    veins.iter().any(|s| {
+                        if s.chain >= last.chain || last.by < s.ay - 1e-8 || last.by > s.by + 1e-8 {
+                            return false;
+                        }
+                        let t = (last.by - s.ay) / (s.by - s.ay);
+                        let x = s.ax + (s.bx - s.ax) * t;
+                        wrap_dx(x - last.bx, period).abs() < 1e-7
+                            && (heading(s) - heading(last)).abs().to_degrees() < 82.
+                    }),
+                    "seed {seed}: vein {} has a free end or joins against the flow",
+                    last.chain
+                );
+                joins += 1;
+            }
+            assert!(
+                forks > 30 && joins > 20,
+                "seed {seed}: {forks} forks, {joins} joins"
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_cuts_keep_web_and_size_variation() {
+        for (w, h, seed, size, web, wrap) in [
+            (40., 80., 0, 6., 1.5, false),
+            (50., 100., 7, 7., 1.1, false),
+            (80., 50., 11, 6., 2.0, false),
+            (TAU * 16., 32., 12, 7., 1.5, true),
+        ] {
+            let spec = GridSpec {
+                shape: CellShape::LeafVein,
+                size,
+                web,
+                seed,
+                irregularity: 0.7,
+                wrap_width: wrap.then_some(w),
+                ..Default::default()
+            };
+            let cells = generate(rect_domain(w, h), &spec, 1.5);
+            assert!(cells.len() >= 15);
+            let mut areas = Vec::new();
+            for (i, cell) in cells.iter().enumerate() {
+                let p = &cell.vertices;
+                let area = poly_area2(p).abs();
+                assert!((0.15 * size * size..=1.95 * size * size).contains(&area));
+                areas.push(area);
+                // Independent caliper sweep, including non-axis-aligned slits.
+                let (mut shortest, mut longest) = (f64::INFINITY, 0.0_f64);
+                for step in 0..180 {
+                    let a = PI * step as f64 / 180.;
+                    let dir = [a.cos(), a.sin()];
+                    let (lo, hi) = p
+                        .iter()
+                        .map(|&v| dot2(v, dir))
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                            (lo.min(v), hi.max(v))
+                        });
+                    shortest = shortest.min(hi - lo);
+                    longest = longest.max(hi - lo);
+                }
+                assert!(longest <= 4.8 * shortest && longest <= 2.65 * size);
+                for other in &cells[..i] {
+                    let delta = sub2(cell.center, other.center);
+                    let dx = wrap_dx(delta[0], spec.wrap_width.unwrap_or(0.));
+                    if dx.hypot(delta[1]) > cell.outer_radius + other.outer_radius + web + 0.1 {
+                        continue;
+                    }
+                    let shift = [delta[0] - dx, 0.];
+                    let gap = web + 2. * (web * 0.005).min(0.012);
+                    for &v in p {
+                        assert!(!poly_edge_within_dist2(
+                            &other.vertices,
+                            sub2(v, shift),
+                            gap
+                        ));
+                    }
+                    for &v in &other.vertices {
+                        assert!(!poly_edge_within_dist2(p, add2(v, shift), gap));
+                    }
+                }
+            }
+            areas.sort_by(f64::total_cmp);
+            assert!(areas[areas.len() * 3 / 4] > 1.5 * areas[areas.len() / 4]);
+        }
+    }
+
+    #[test]
+    fn web_check_follows_the_arc_between_its_endpoints() {
+        // The chord clears the neighbour by two mm, the arc only by one.
+        let mut arc = Vec::new();
+        sample_arc([-2., 0.], [2., 0.], 0.5, 0.005, &mut arc);
+        arc.push([2., 0.]);
+        let neighbour = [[-1., -2.], [1., -2.], [0., -3.]];
+        assert!(!web_clear(&arc, &neighbour, 0., 1.5));
+        assert!(web_clear(&arc, &neighbour, 0., 0.99));
+        assert!(web_clear(&arc, &neighbour, 10., 1.5));
+    }
+
+    #[test]
+    fn narrow_panel_openings_follow_the_outward_sweep() {
+        let dom = rect_domain(40., 80.);
+        let outer = [[0., 0.], [40., 0.], [40., 80.], [0., 80.]];
+        for seed in [0, 1, 7, 42] {
+            let spec = GridSpec {
+                shape: CellShape::LeafVein,
+                size: 6.,
+                web: 1.5,
+                irregularity: 0.7,
+                seed,
+                ..Default::default()
+            };
+            let raw = generate_bounded(dom, &outer, &[], &spec, 1.5);
+            let cells = clip_cells_to_boundary(raw, &outer, &[], &spec, 1.5, false);
+            // XY covariance gives the tilt of each finished aperture. Most
+            // should lean left on the left half, right on the right half.
+            // Allow local exceptions where the midrib crosses the centre.
+            let outward = cells
+                .iter()
+                .filter(|cell| {
+                    let p = &cell.vertices;
+                    let n = p.len() as f64;
+                    let x = p.iter().map(|v| v[0]).sum::<f64>() / n;
+                    let y = p.iter().map(|v| v[1]).sum::<f64>() / n;
+                    let xy = p.iter().map(|v| (v[0] - x) * (v[1] - y)).sum::<f64>();
+                    (x - 20.) * xy > 0.
+                })
+                .count();
+            assert!(
+                cells.len() >= 25 && outward * 5 >= cells.len() * 4,
+                "seed {seed}: {outward}/{} openings lean outwards",
+                cells.len()
+            );
+        }
+    }
+
+    #[test]
+    fn leaf_vein_rectangular_produces_valid_dxf_arcs_and_respects_margin() {
+        let dom = rect_domain(120.0, 200.0);
+        let spec = GridSpec {
+            shape: CellShape::LeafVein,
+            size: 9.0,
+            web: 1.6,
+            seed: 42,
+            irregularity: 0.7,
+            ..Default::default()
+        };
+        let margin = 3.2;
+        let cells = generate(dom, &spec, margin);
+        assert!(
+            cells.len() >= 50 && cells.len() <= 320,
+            "unexpected cell count: {}",
+            cells.len()
+        );
+        let cells2 = generate(dom, &spec, margin);
+        assert_eq!(cells.len(), cells2.len());
+        for (a, b) in cells.iter().zip(&cells2) {
+            assert_eq!(a.arc_outline, b.arc_outline);
+        }
+
+        for cell in &cells {
+            assert!(cell.arc_outline.len() >= 3);
+            assert!(cell.vertices.len() >= 3);
+            for &(p, b) in &cell.arc_outline {
+                assert!(p[0].is_finite() && p[1].is_finite() && b.is_finite());
+                assert!(b.abs() < 1.5, "excessive bulge {b}");
+                assert!(
+                    p[0] >= dom.u_min + margin - 0.35
+                        && p[0] <= dom.u_max - margin + 0.35
+                        && p[1] >= dom.v_min + margin - 0.35
+                        && p[1] <= dom.v_max - margin + 0.35,
+                    "point {p:?} outside margin"
+                );
+            }
+        }
+
+        let chunks = sketch::plan(cells);
+        assert!(!chunks.is_empty());
+    }
+
+    #[test]
+    fn leaf_vein_bounded_respects_circle_and_bolt_hole() {
+        let r_outer = 55.0;
+        let r_hole = 14.0;
+        let outer: Vec<Vec2> = (0..64)
+            .map(|i| {
+                let a = i as f64 * TAU / 64.0;
+                [r_outer * a.cos(), r_outer * a.sin()]
+            })
+            .collect();
+        let hole: Vec<Vec2> = (0..32)
+            .map(|i| {
+                let a = i as f64 * TAU / 32.0;
+                [r_hole * a.cos(), r_hole * a.sin()]
+            })
+            .collect();
+        let dom = bounds(&outer);
+        let margin = 2.5;
+        let spec = GridSpec {
+            shape: CellShape::LeafVein,
+            size: 8.0,
+            web: 1.5,
+            seed: 7,
+            irregularity: 0.7,
+            ..Default::default()
+        };
+        let raw = generate_bounded(dom, &outer, std::slice::from_ref(&hole), &spec, margin);
+        assert!(raw.len() >= 25, "expected >= 25 cells, got {}", raw.len());
+        for cell in &raw {
+            assert!(!cell.arc_outline.is_empty());
+            for &p in &cell.vertices {
+                let d = p[0].hypot(p[1]);
+                assert!(
+                    d <= r_outer - margin + 0.45,
+                    "vertex radius {d} exceeds outer margin"
+                );
+                assert!(
+                    d >= r_hole + margin - 0.45,
+                    "vertex radius {d} violates hole margin"
+                );
+            }
+        }
+        let kept = clip_cells_to_boundary(raw.clone(), &outer, &[hole], &spec, margin, false);
+        assert!(kept.len() >= raw.len() * 3 / 4);
+        assert!(kept.iter().any(|c| !c.arc_outline.is_empty()));
+    }
+
+    #[test]
+    fn leaf_vein_cylinder_wrap_is_periodic_and_clean() {
+        let w = 160.0;
+        let dom = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: -50.0,
+            v_max: 50.0,
+        };
+        let spec = GridSpec {
+            shape: CellShape::LeafVein,
+            size: 9.0,
+            web: 1.6,
+            seed: 12,
+            irregularity: 0.7,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let margin = 2.5;
+        let cells = generate(dom, &spec, margin);
+        assert!(cells.len() >= 30, "got {} cells", cells.len());
+        let near_seam = cells
+            .iter()
+            .filter(|c| c.center[0].abs() > w * 0.5 - 12.0)
+            .count();
+        assert!(near_seam >= 2, "expected cells near cylinder seam");
+        for cell in &cells {
+            assert!(cell.arc_outline.len() >= 3);
+            for &p in &cell.vertices {
+                assert!(
+                    p[1] >= dom.v_min + margin - 0.4 && p[1] <= dom.v_max - margin + 0.4,
+                    "y={} outside top/bottom margin",
+                    p[1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cylinder_limits_the_span_of_each_pocket_including_seam_crossings() {
+        let radius = 16.;
+        let w = TAU * radius;
+        let domain = Domain2D {
+            u_min: -w / 2.,
+            u_max: w / 2.,
+            v_min: 0.,
+            v_max: 32.,
+        };
+        // Seed 12 used to generate a 35.63 mm wide winding pocket that
+        // SolidCraft could not project onto a 32 mm cylinder at 2 mm depth.
+        for seed in [12, 0, 7, 26] {
+            let spec = GridSpec {
+                shape: CellShape::LeafVein,
+                size: 7.,
+                web: 1.5,
+                seed,
+                wrap_width: Some(w),
+                ..Default::default()
+            };
+            let cells = generate(domain, &spec, 1.5);
+            assert!(cells.len() >= 15);
+            for cell in cells {
+                let b = bounds(&cell.vertices);
+                assert!(
+                    b.u_max - b.u_min <= 1.2 * radius + 0.05,
+                    "seed {seed}: excessive circumferential span"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn leaf_vein_handles_rotation_and_edge_cases() {
+        let dom = rect_domain(80.0, 80.0);
+        let rotated = GridSpec {
+            shape: CellShape::LeafVein,
+            size: 7.0,
+            web: 1.4,
+            angle_deg: 35.0,
+            seed: 3,
+            irregularity: 0.5,
+            ..Default::default()
+        };
+        let cells = generate(dom, &rotated, 2.0);
+        assert!(cells.len() >= 15);
+        for cell in &cells {
+            assert!(
+                cell.vertices
+                    .iter()
+                    .flatten()
+                    .all(|&x| (1.9..=78.1).contains(&x)),
+                "rotation escaped the original frame"
+            );
+        }
+
+        let tiny = generate(rect_domain(3.0, 3.0), &rotated, 2.0);
+        assert!(tiny.is_empty());
+
+        let heavy = generate(
+            rect_domain(60.0, 60.0),
+            &GridSpec {
+                shape: CellShape::LeafVein,
+                size: 4.0,
+                web: 3.5,
+                seed: 1,
+                irregularity: 1.0,
+                ..Default::default()
+            },
+            1.5,
+        );
+        for c in &heavy {
+            assert!(c.arc_outline.len() >= 3);
+        }
+    }
+
+    #[test]
+    fn leaf_vein_has_no_dangling_cantilever_tips() {
+        // A dangling dead-end vein poking into a hole forces the hole contour to make
+        // a tight ~160°-180° concave U-turn (strongly negative bulge / sharp reflex cap).
+        let r = 27.0;
+        let circ: Vec<Vec2> = (0..64)
+            .map(|i| {
+                let a = i as f64 * TAU / 64.0;
+                [30.0 + r * a.cos(), 30.0 + r * a.sin()]
+            })
+            .collect();
+        for seed in 0..6 {
+            let spec = GridSpec {
+                shape: CellShape::LeafVein,
+                size: 6.0,
+                web: 1.5,
+                seed,
+                irregularity: 0.7,
+                ..Default::default()
+            };
+            let rect_cells = generate(rect_domain(50.0, 100.0), &spec, 1.5);
+            let circ_cells = generate_bounded(bounds(&circ), &circ, &[], &spec, 1.5);
+            assert!(
+                rect_cells.len() >= 25,
+                "seed {seed}: rect cells={}",
+                rect_cells.len()
+            );
+            assert!(
+                circ_cells.len() >= 14,
+                "seed {seed}: circ cells={}",
+                circ_cells.len()
+            );
+            for cell in rect_cells.iter().chain(circ_cells.iter()) {
+                for &(_, b) in &cell.arc_outline {
+                    assert!(
+                        b > -0.78,
+                        "seed {seed}: sharp concave U-turn (bulge={b:.3}) suggests a dangling vein tip"
+                    );
+                }
+            }
+        }
+    }
+}

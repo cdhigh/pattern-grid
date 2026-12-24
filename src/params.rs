@@ -238,7 +238,7 @@ impl Params {
                 m.insert("rings".into(), json!(self.grid.rings));
                 m.insert("size".into(), json!(self.grid.size));
             }
-            CellShape::Voronoi | CellShape::IceRay => {
+            CellShape::Voronoi | CellShape::IceRay | CellShape::LeafVein => {
                 m.insert("seed".into(), json!(self.grid.seed));
                 m.insert("irregularity".into(), json!(self.grid.irregularity));
                 m.insert("size".into(), json!(self.grid.size));

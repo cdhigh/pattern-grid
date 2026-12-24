@@ -2,13 +2,13 @@
 
 ![Pattern Grid for SolidCraft — Parametric Cut & Raised Patterns](docs/images/cover.png)
 
-**Pattern Grid** is a [SolidCraft](https://solidcraft.io) plugin for applying geometric cut (deboss/perforation) or raised (emboss/texture) cell patterns across both flat and curved 3D faces — including cylinders, cones, spheres, tori, revolved bodies, lofted tubes, and freeform walls.
+**Pattern Grid** is a [SolidCraft](https://solidcraft.io) plugin for applying geometric cut (deboss/perforation) or raised (emboss/texture) cell patterns across both flat and curved 3D faces — including cylinders, cones, spheres, torus, revolved bodies, lofted tubes, and freeform walls.
 
 ---
 
 ## Key Features
 
-- **14 Pattern Shapes**
+- **15 Pattern Shapes**
   - **Polygon** (3–16 sides, default hexagon / honeycomb)
   - **Square**, **Diamond** (0° knurling / diamond grip), **Triangle**, **Circle**
   - **Concentric** (circular fan grille with configurable radial spokes, ring spacing, and center hub)
@@ -18,18 +18,17 @@
   - **Seigaiha** (Japanese wave fans with 2–6 concentric arcs)
   - **Kumiko** & **Kagome** (traditional lattice patterns)
   - **Ice Ray** & **Voronoi** (organic procedural patterns with seed and irregularity controls)
+  - **Leaf Vein** grows from one off-center root along the longer axis. The main vein tapers into a network of finer branches and closed loops. **Angle** rotates growth on flat faces. **Seed** changes the layout, **Irregularity** changes spacing and curvature, and **Web** scales the vein widths. Fine connections can be narrower than the Web value.
 
 ![14 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
 
 - **Flexible Layouts**: Hexagonal, Square, and Fibonacci spiral layouts (for Polygon, Circle, Slot, and Quatrefoil).
 - **Flat & Curved Surface Support**:
-  - **Conformal wrap** follows cylinders (with seamless 360° wrap), cones, spheres (with constant radial depth), tori, revolved surfaces, and freeform walls.
+  - **Conformal wrap** follows cylinders (with seamless 360° wrap), cones, spheres (with constant radial depth), torus, revolved surfaces, and freeform walls.
   - **Straight cut** projects along a single direction across planar or curved faces.
 - **Cut or Raised Mode**: Cut vent grilles, weight-reduction pockets, or through-holes, or raise textured grip surfaces.
 - **Edge Clipping & Margins**: Choose **Snap** (cut along grid lines), **Free** (trim to boundary), or **Whole cells only**, plus a configurable border **Margin**.
-- **WYSIWYG Live Preview**: Preview matches the final solid geometry before committing.
 - **Editable Saved Patterns**: Patterns are grouped as **PG** on the timeline and saved inside `.sc` designs so you can edit parameters, rebuild after upstream changes, or delete them cleanly in one Undo step.
-- **Zero Extra Permissions**: Runs entirely inside SolidCraft's WebAssembly sandbox without requesting filesystem or network access.
 
 ![Curved Surfaces, Cut & Raised Showcase](docs/images/curved-surfaces.png)
 

@@ -530,7 +530,17 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
         None,
         is_plane && (planar_motif || boundary.circular(domain)),
     );
-    let candidates = generate_cells(domain, &spec, params.margin);
+    let candidates = if spec.shape == CellShape::LeafVein && boundary.outer.len() >= 3 {
+        generate_leaf_vein_bounded(
+            domain,
+            &boundary.outer,
+            &boundary.holes,
+            &spec,
+            params.margin,
+        )
+    } else {
+        generate_cells(domain, &spec, params.margin)
+    };
     let kept = clip_cells_to_boundary(
         candidates,
         &boundary.outer,

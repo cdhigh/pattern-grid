@@ -113,7 +113,11 @@ fn half_planes(
         && !spec.is_fibonacci()
         && !matches!(
             spec.shape,
-            CellShape::Voronoi | CellShape::IceRay | CellShape::Concentric | CellShape::Stripe
+            CellShape::Voronoi
+                | CellShape::IceRay
+                | CellShape::LeafVein
+                | CellShape::Concentric
+                | CellShape::Stripe
         );
     let mut planes = Vec::with_capacity(poly.len());
     for (a, b) in edges2(poly) {
@@ -335,7 +339,7 @@ pub fn clip_cells_to_boundary(
         let mut clipped = convex_polygon(&mut cell);
         let mut clip_guard =
             |poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>, normal: Vec2, rhs: f64| {
-                if spec.shape == CellShape::Seigaiha {
+                if matches!(spec.shape, CellShape::Seigaiha | CellShape::LeafVein) {
                     // Collect alternating exit/entry coordinates along the cut line.
                     // Four crossings stay one simple loop when the two cut segments
                     // are disjoint (e.g. a bottom-clipped rainbow arch), and split

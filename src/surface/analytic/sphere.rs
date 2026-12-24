@@ -228,9 +228,12 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 0
             };
             if full {
-                // Concentric and Stripe generation already fit inside the patch.
-                // A bounding circle around one sector or long stripe can extend past it.
-                if !matches!(s.shape, CellShape::Concentric | CellShape::Stripe) {
+                // Concentric, Stripe, and LeafVein generation already fit inside the patch.
+                // A bounding circle around one sector, stripe, or curved leaf cell can extend past it.
+                if !matches!(
+                    s.shape,
+                    CellShape::Concentric | CellShape::Stripe | CellShape::LeafVein
+                ) {
                     cells.retain(|c| within(c, half, half));
                 }
             } else {

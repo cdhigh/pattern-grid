@@ -35,6 +35,7 @@ pub(super) fn procedural(s: &GridSpec) -> bool {
                 | CellShape::Kagome
                 | CellShape::Voronoi
                 | CellShape::IceRay
+                | CellShape::LeafVein
                 | CellShape::Concentric
                 | CellShape::Stripe
         )
