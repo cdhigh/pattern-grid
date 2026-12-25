@@ -6,6 +6,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 mod clip;
 mod concentric;
 mod fibonacci;
+mod gradient;
 mod leaf_vein;
 mod procedural;
 mod seigaiha;
@@ -46,6 +47,7 @@ pub enum DotGrid {
     Hexagonal,
     Square,
     Fibonacci,
+    Gradient,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +71,7 @@ pub struct GridSpec {
     pub shape: CellShape,
     pub clip: CellClip,
     pub size: f64,
+    pub min_size: f64,
     pub web: f64,
     pub angle_deg: f64,
     pub dot_grid: DotGrid,
@@ -91,6 +94,7 @@ impl Default for GridSpec {
             shape: CellShape::Polygon,
             clip: CellClip::Snap,
             size: 6.,
+            min_size: 1.5,
             web: 1.5,
             angle_deg: 0.,
             dot_grid: DotGrid::Hexagonal,
@@ -126,6 +130,10 @@ impl GridSpec {
                 self.shape,
                 CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
             )
+    }
+
+    pub(crate) fn is_radial_gradient(&self) -> bool {
+        self.shape == CellShape::Circle && self.dot_grid == DotGrid::Gradient
     }
 }
 
@@ -565,6 +573,9 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     use CellShape::*;
     if spec.is_fibonacci() {
         return fibonacci::generate(domain, spec, margin);
+    }
+    if spec.is_radial_gradient() {
+        return gradient::generate(domain, spec, margin);
     }
     match spec.shape {
         Concentric => return concentric::generate(domain, spec, margin),

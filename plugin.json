@@ -51,7 +51,12 @@
       "oneOf": [
         { "const": "hexagonal", "title": "Hexagonal" },
         { "const": "square", "title": "Square" },
-        { "const": "fibonacci", "title": "Fibonacci" }
+        { "const": "fibonacci", "title": "Fibonacci" },
+        {
+          "const": "gradient",
+          "title": "Gradient",
+          "x-solidcraft-when": { "field": "shape", "eq": "circle" }
+        }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] }
     },
@@ -163,6 +168,21 @@
           "ice_ray",
           "voronoi",
           "leaf_vein"
+        ]
+      }
+    },
+    "min_size": {
+      "type": "number",
+      "title": "Min size",
+      "description": "Minimum circle diameter at the outer edge of a radial gradient.",
+      "default": 1.5,
+      "minimum": 0.4,
+      "maximum": 500,
+      "unit": "mm",
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "circle" },
+          { "field": "dot_grid", "eq": "gradient" }
         ]
       }
     },
@@ -334,6 +354,7 @@
             "ring_spacing": { "$ref": "#/$defs/ring_spacing" },
             "hub_diameter": { "$ref": "#/$defs/hub_diameter" },
             "size": { "$ref": "#/$defs/size" },
+            "min_size": { "$ref": "#/$defs/min_size" },
             "web": { "$ref": "#/$defs/web" },
             "depth": { "$ref": "#/$defs/depth" },
             "clip": { "$ref": "#/$defs/clip" },
@@ -396,6 +417,7 @@
             "ring_spacing": { "$ref": "#/$defs/ring_spacing" },
             "hub_diameter": { "$ref": "#/$defs/hub_diameter" },
             "size": { "$ref": "#/$defs/size" },
+            "min_size": { "$ref": "#/$defs/min_size" },
             "web": { "$ref": "#/$defs/web" },
             "depth": { "$ref": "#/$defs/depth" },
             "clip": { "$ref": "#/$defs/clip" },

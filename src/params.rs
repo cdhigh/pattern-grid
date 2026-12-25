@@ -45,13 +45,20 @@ impl Params {
             "square" => DotGrid::Square,
             "hexagonal" => DotGrid::Hexagonal,
             "fibonacci" => DotGrid::Fibonacci,
+            "gradient" => DotGrid::Gradient,
             _ => {
                 return Err(invalid(
                     "dot_grid",
-                    "must be \"hexagonal\", \"square\", or \"fibonacci\"",
+                    "must be \"hexagonal\", \"square\", \"fibonacci\", or \"gradient\"",
                 ));
             }
         };
+        if dot_grid == DotGrid::Gradient && shape != CellShape::Circle {
+            return Err(invalid(
+                "dot_grid",
+                "\"gradient\" layout is only supported for circle shape",
+            ));
+        }
         let clip = match choice(
             "clip",
             if shape == CellShape::Seigaiha {
@@ -100,6 +107,12 @@ impl Params {
         let size = num("size", 6., 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
         let mut grid = GridSpec::default();
+        if shape == CellShape::Circle && dot_grid == DotGrid::Gradient {
+            grid.min_size = num("min_size", 1.5_f64.min(size), 0.4, 500.)?;
+            if grid.min_size > size + 1e-9 {
+                return Err(invalid("min_size", "Min size must not exceed Cell size."));
+            }
+        }
         if shape == CellShape::Concentric {
             let spokes = num("spokes", grid.spokes as f64, 1., 32.)?;
             if spokes.fract() != 0. {
@@ -205,6 +218,7 @@ impl Params {
             DotGrid::Hexagonal => "hexagonal",
             DotGrid::Square => "square",
             DotGrid::Fibonacci => "fibonacci",
+            DotGrid::Gradient => "gradient",
         };
         let clip = match self.grid.clip {
             CellClip::Snap => "snap",
@@ -221,7 +235,14 @@ impl Params {
                 m.insert("sides".into(), json!(self.grid.sides));
                 m.insert("size".into(), json!(self.grid.size));
             }
-            CellShape::Circle | CellShape::Quatrefoil => {
+            CellShape::Circle => {
+                m.insert("dot_grid".into(), json!(dot_grid));
+                m.insert("size".into(), json!(self.grid.size));
+                if self.grid.dot_grid == DotGrid::Gradient {
+                    m.insert("min_size".into(), json!(self.grid.min_size));
+                }
+            }
+            CellShape::Quatrefoil => {
                 m.insert("dot_grid".into(), json!(dot_grid));
                 m.insert("size".into(), json!(self.grid.size));
             }

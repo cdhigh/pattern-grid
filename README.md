@@ -22,7 +22,7 @@
 
 ![14 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
 
-- **Flexible Layouts**: Hexagonal, Square, and Fibonacci spiral layouts (for Polygon, Circle, Slot, and Quatrefoil).
+- **Flexible Layouts**: Hexagonal, Square, and Fibonacci spiral layouts (for Polygon, Circle, Slot, and Quatrefoil), plus concentric radial **Gradient** layout for Circle (largest at center, tapering outward to a configurable minimum diameter).
 - **Flat & Curved Surface Support**:
   - **Conformal wrap** follows cylinders (with seamless 360° wrap), cones, spheres (with constant radial depth), torus, revolved surfaces, and freeform walls.
   - **Straight cut** projects along a single direction across planar or curved faces.

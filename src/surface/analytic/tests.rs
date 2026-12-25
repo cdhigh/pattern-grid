@@ -331,6 +331,7 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         ("kagome", "hexagonal", "cut"),
         ("seigaiha", "hexagonal", "cut"),
         ("circle", "fibonacci", "cut"),
+        ("circle", "gradient", "cut"),
         ("ice_ray", "hexagonal", "cut"),
         ("leaf_vein", "hexagonal", "cut"),
         ("concentric", "hexagonal", "cut"),
@@ -563,6 +564,96 @@ fn sphere_leaf_vein_uses_fast_polygon_distance_cuts() {
                 );
                 assert!(cell.vertices.len() >= 3 && cell.vertices.len() <= 16);
             }
+        }
+    }
+}
+
+#[test]
+fn sphere_gradient_uses_circular_rosettes_and_fast_distance_cuts() {
+    let r = 25.;
+    let face = ModelFace {
+        name: "S".into(),
+        surface_type: "sphere".into(),
+        area: 4. * PI * r * r,
+        point: [0., 0., r],
+        centroid: [0., 0., 0.],
+        sphere: Some(SphereInfo {
+            center: [0., 0., 0.],
+            radius: r,
+        }),
+        ..Default::default()
+    };
+    let input = FaceInput {
+        body: "ball",
+        face: &face,
+        pick_point: face.point,
+        edges: &[],
+        all_faces: &[],
+        all_edges: &[],
+    };
+    struct Ball(f64);
+    impl Runtime for Ball {
+        fn run(&mut self, cmd: &str, args: &str) -> Result<String> {
+            assert_eq!(cmd, "inspect.classify_points");
+            let v: serde_json::Value = serde_json::from_str(args).unwrap();
+            let r = self.0;
+            let items: Vec<_> = v["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    let pt = [
+                        p[0].as_f64().unwrap(),
+                        p[1].as_f64().unwrap(),
+                        p[2].as_f64().unwrap(),
+                    ];
+                    let n = norm3(pt).unwrap_or([0., 0., 1.]);
+                    let on = (len3(pt) - r).abs() < 0.05;
+                    json!({"class": if on { "on" } else { "outside" }, "normal": n})
+                })
+                .collect();
+            Ok(json!({"results": items}).to_string())
+        }
+    }
+    let p = Params::parse(
+        &json!({
+            "faces":[{"body":"ball","name":"S"}],
+            "shape":"circle",
+            "dot_grid":"gradient",
+            "size":6,
+            "min_size":1.5,
+            "web":1.5,
+            "depth":2.5
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut runtime = Ball(r);
+    let mut host = Host::new(&mut runtime);
+    let mut ctx = Context {
+        host: &mut host,
+        slices: vec![],
+    };
+    let plan = sphere(&mut ctx, &input, &p).unwrap();
+    let ops = plan.ops.unwrap();
+    assert_eq!(ops.len(), 6);
+    let limit = r * 0.62 - 0.75 + 1e-5;
+    for op in &ops {
+        assert!(
+            op.cut_to.is_none(),
+            "sphere gradient must avoid slow cut_to"
+        );
+        assert!(op.cut_distance > 5. && op.cut_distance < 12.);
+        assert!(
+            op.cells.len() <= 30 && op.cells.len() >= 15,
+            "expected lean circular rosette, got {} cells",
+            op.cells.len()
+        );
+        for cell in &op.cells {
+            assert!(
+                len2(cell.center) + cell.outer_radius <= limit,
+                "rosette circle leaked outside inscribed disk"
+            );
         }
     }
 }

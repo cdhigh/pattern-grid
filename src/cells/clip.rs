@@ -111,6 +111,7 @@ fn half_planes(
     }
     let snap = spec.clip == CellClip::Snap
         && !spec.is_fibonacci()
+        && !spec.is_radial_gradient()
         && !matches!(
             spec.shape,
             CellShape::Voronoi
@@ -413,7 +414,17 @@ pub fn clip_cells_to_boundary(
                 }
             }
         }
-        if !clean_polygon(&mut clipped, area_min, edge_min, r_min) {
+        let (c_area_min, c_edge_min, c_r_min) = if spec.is_radial_gradient() {
+            let sz = cell.diameter;
+            (
+                (PI * (sz * 0.5) * (sz * 0.5) * 0.05).max(0.02),
+                (sz * 0.08).clamp(0.02, 0.22),
+                (sz * 0.06).clamp(0.05, 0.45),
+            )
+        } else {
+            (area_min, edge_min, r_min)
+        };
+        if !clean_polygon(&mut clipped, c_area_min, c_edge_min, c_r_min) {
             continue;
         }
         let mut center = centroid(&clipped);

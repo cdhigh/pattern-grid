@@ -355,6 +355,7 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
         ("kagome", "hexagonal"),
         ("seigaiha", "hexagonal"),
         ("circle", "fibonacci"),
+        ("circle", "gradient"),
         ("ice_ray", "hexagonal"),
         ("voronoi", "hexagonal"),
         ("leaf_vein", "hexagonal"),
@@ -397,14 +398,14 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
             .iter()
             .filter(|(cmd, _)| cmd == "solid.extrude")
         {
-            if shape == "leaf_vein" {
+            if shape == "leaf_vein" || (shape == "circle" && dot_grid == "gradient") {
                 assert!(
                     args.get("to").is_none()
                         && args.get("to_offset").is_none()
                         && args["distance"]
                             .as_f64()
                             .is_some_and(|d| d > 4. && d <= 20.4),
-                    "leaf_vein on sphere should use bounded distance extrude"
+                    "{shape}/{dot_grid} on sphere should use bounded distance extrude"
                 );
             } else {
                 assert_eq!(args["to_offset"], 2., "{shape}");
@@ -800,4 +801,87 @@ fn update_face_resolution_keeps_persistent_name_and_allows_replacement() {
     cleared["faces"] = json!([]);
     let fallback = crate::store::resolve_update_faces(&cleared, &op).unwrap();
     assert_eq!(fallback[0]["name"], "F1:+z");
+}
+
+#[test]
+fn circle_gradient_validation_and_dxf_radii() {
+    // Non-circle shapes reject gradient layout.
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"polygon","dot_grid":"gradient"})
+                .to_string(),
+        )
+        .is_err()
+    );
+    // min_size > size is rejected.
+    assert!(
+        crate::params::Params::parse(
+            &json!({
+                "faces":[{"body":"A","index":1}],
+                "shape":"circle",
+                "dot_grid":"gradient",
+                "size":4,
+                "min_size":5
+            })
+            .to_string(),
+        )
+        .is_err()
+    );
+    // min_size is persisted in form map only for circle + gradient.
+    let grad = crate::params::Params::parse(
+        &json!({
+            "faces":[{"body":"A","index":1}],
+            "shape":"circle",
+            "dot_grid":"gradient",
+            "size":6,
+            "min_size":1.2
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let form = grad.to_form_map();
+    assert_eq!(form["dot_grid"], "gradient");
+    assert_eq!(form["min_size"], 1.2);
+    let hex = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":"hexagonal"})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(hex.to_form_map().get("min_size").is_none());
+
+    // Flat face apply emits DXF CIRCLE entities with decreasing radii from center.
+    let mut model = Model::default();
+    let out = apply(
+        &mut model,
+        json!({
+            "faces":[{"body":"A","index":1}],
+            "shape":"circle",
+            "dot_grid":"gradient",
+            "size":6,
+            "min_size":1.5,
+            "web":1.5,
+            "clip":"whole"
+        }),
+    );
+    assert!(out["total_cells"].as_u64().unwrap() > 10);
+    let dxf = model
+        .commands
+        .iter()
+        .find(|(cmd, _)| cmd == "sketch.insert_dxf")
+        .unwrap()
+        .1["text"]
+        .as_str()
+        .unwrap();
+    let radii: Vec<f64> = dxf
+        .lines()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter(|w| w[0] == "40")
+        .map(|w| w[1].parse::<f64>().unwrap())
+        .collect();
+    assert!(radii.len() > 10);
+    let max_r = radii.iter().copied().fold(0_f64, f64::max);
+    let min_r = radii.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!((max_r - 3.0).abs() < 1e-6);
+    assert!(min_r < max_r * 0.65 && min_r >= 0.75 - 1e-6);
 }

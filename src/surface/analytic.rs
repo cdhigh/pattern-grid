@@ -28,6 +28,7 @@ pub(super) fn sag(r: f64, w: f64) -> f64 {
 }
 pub(super) fn procedural(s: &GridSpec) -> bool {
     s.is_fibonacci()
+        || s.is_radial_gradient()
         || matches!(
             s.shape,
             CellShape::Seigaiha

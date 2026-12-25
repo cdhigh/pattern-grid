@@ -516,6 +516,7 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
     }
     let planar_motif = is_plane
         && (params.grid.is_fibonacci()
+            || params.grid.is_radial_gradient()
             || matches!(
                 params.grid.shape,
                 CellShape::Kumiko | CellShape::Kagome | CellShape::Seigaiha

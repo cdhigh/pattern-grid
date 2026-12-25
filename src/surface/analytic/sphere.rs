@@ -168,8 +168,11 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             },
             p.margin,
         )?;
+        let fast_sphere_cut = spec.shape == CellShape::LeafVein || spec.is_radial_gradient();
         if spec.shape == CellShape::LeafVein {
             simplify_leaf_vein_for_sphere(&mut cells, spec.size, spec.web);
+        }
+        if fast_sphere_cut {
             if spherical_cut {
                 let max_rho = cells
                     .iter()
@@ -243,13 +246,22 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             } else {
                 0
             };
+            if s.is_radial_gradient() {
+                // Keep each cube face as a circular rosette inside the inscribed
+                // disk so corners never collide across 45° cube edges or flood the
+                // sphere boolean with hundreds of extra outer-corner holes.
+                let limit = (half - patch_margin).max(0.) + 1e-6;
+                cells.retain(|c| len2(c.center) + c.outer_radius <= limit);
+            }
             if full {
-                // Concentric, Stripe, and LeafVein generation already fit inside the patch.
+                // Concentric, Stripe, LeafVein, and Gradient already fit inside the patch.
                 // A bounding circle around one sector, stripe, or curved leaf cell can extend past it.
-                if !matches!(
-                    s.shape,
-                    CellShape::Concentric | CellShape::Stripe | CellShape::LeafVein
-                ) {
+                if !s.is_radial_gradient()
+                    && !matches!(
+                        s.shape,
+                        CellShape::Concentric | CellShape::Stripe | CellShape::LeafVein
+                    )
+                {
                     cells.retain(|c| within(c, half, half));
                 }
             } else {
@@ -276,11 +288,11 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             if whole_seigaiha {
                 retain_whole_seigaiha_fans(&mut cells, seigaiha_expected);
             }
-            let fast_leaf_vein = s.shape == CellShape::LeafVein;
-            if fast_leaf_vein {
+            let fast_sphere_cut = s.shape == CellShape::LeafVein || s.is_radial_gradient();
+            if s.shape == CellShape::LeafVein {
                 simplify_leaf_vein_for_sphere(&mut cells, s.size, s.web);
             }
-            let (cut_to, cut_distance, raised_distance, plane_clearance) = if fast_leaf_vein {
+            let (cut_to, cut_distance, raised_distance, plane_clearance) = if fast_sphere_cut {
                 // Avoid SolidCraft's per-extrude `offset_surface` + `split_at_facing_side`
                 // on holed spheres; use the exact patch radial sag so every cell reaches
                 // full depth without colliding across adjacent cube faces.
