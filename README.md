@@ -20,7 +20,7 @@
   - **Ice Ray** & **Voronoi** (organic procedural patterns with seed and irregularity controls)
   - **Leaf Vein** grows from one off-center root along the longer axis. The main vein tapers into a network of finer branches and closed loops. **Angle** rotates growth on flat faces. **Seed** changes the layout, **Irregularity** changes spacing and curvature, and **Web** scales the vein widths. Fine connections can be narrower than the Web value.
 
-![14 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
+![15 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
 
 - **Flexible Layouts**: Hexagonal, Square, and Fibonacci spiral layouts (for Polygon, Circle, Slot, and Quatrefoil), plus concentric radial **Gradient** layout for Circle (largest at center, tapering outward to a configurable minimum diameter).
 - **Flat & Curved Surface Support**:
