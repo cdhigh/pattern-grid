@@ -455,6 +455,11 @@ pub fn handle_manage(host: &mut Host) -> Result<String> {
     Ok(json!({ "ok": true, "patterns": store.ops.len() }).to_string())
 }
 
+pub fn handle_close(host: &mut Host) -> Result<String> {
+    host.ui_show_panel(PANEL_ID, false)?;
+    Ok(json!({ "ok": true }).to_string())
+}
+
 pub fn handle_refresh(host: &mut Host, raw: &str) -> Result<String> {
     let v: Value = serde_json::from_str(if raw.is_empty() { "{}" } else { raw })
         .map_err(|_| invalid("params", "invalid JSON parameters"))?;

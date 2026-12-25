@@ -48,9 +48,9 @@ pub(crate) fn panel_declarations() -> Declarations {
                                 entry: "remove".into(),
                             },
                             ButtonSpec {
-                                label: "Refresh".into(),
+                                label: "Close".into(),
                                 icon: None,
-                                entry: "refresh".into(),
+                                entry: "close".into(),
                             },
                         ]),
                     },

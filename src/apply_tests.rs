@@ -338,7 +338,31 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
             .unwrap()
             .len()
     );
-    for entry in manifest["runtime"]["entries"].as_array().unwrap() {
+    let ribbon_groups = manifest["runtime"]["ribbon_groups"].as_array().unwrap();
+    assert_eq!(ribbon_groups.len(), 1);
+    assert_eq!(ribbon_groups[0]["label"], "Pattern Grid");
+    assert_eq!(ribbon_groups[0]["entries"], json!(["apply", "manage"]));
+    let entries = manifest["runtime"]["entries"].as_array().unwrap();
+    let find_entry = |name: &str| entries.iter().find(|e| e["name"] == name).unwrap();
+    assert_eq!(find_entry("apply")["input_schema"]["title"], "Create Pattern");
+    assert!(find_entry("apply").get("slots").is_none());
+    assert_eq!(find_entry("manage")["input_schema"]["title"], "Manage Patterns");
+    assert_eq!(find_entry("refresh")["host_ui"], false);
+    assert_eq!(find_entry("close")["effect"], "read");
+    let json_toolbar: Vec<&str> = ui_json["panels"][0]["layout"]["nodes"][1]["widget"]["toolbar"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["entry"].as_str().unwrap())
+        .collect();
+    assert_eq!(json_toolbar, vec!["edit", "rebuild", "remove", "close"]);
+    if let crate::craft::plugin::ui::Widget::Toolbar(btns) = &ui_decl.panels[0].layout.nodes[1].widget {
+        let rust_toolbar: Vec<&str> = btns.iter().map(|b| b.entry.as_str()).collect();
+        assert_eq!(rust_toolbar, json_toolbar);
+    } else {
+        panic!("expected toolbar widget at node 1");
+    }
+    for entry in entries {
         assert!(
             entry.get("label").is_none(),
             "command entries must put labels on slots/title, not entry.label"
@@ -733,12 +757,18 @@ fn edit_update_inplace_rebuild_refresh_and_remove_lifecycle() {
     assert!(listener_out.contains("\"patterns\":1"));
     model.listener_mode = false;
 
-    // 5. Manage explicitly opens the panel with stored items.
+    // 5. Manage explicitly opens the panel with stored items, and Close hides it.
     let manage_out = execute(&mut model, "manage", "{}").unwrap();
     assert!(manage_out.contains("\"patterns\":1"));
     assert_eq!(
         model.panel_visibility.last(),
         Some(&("patterns".into(), true))
+    );
+    let close_out = execute(&mut model, "close", "{}").unwrap();
+    assert!(close_out.contains("\"ok\":true"));
+    assert_eq!(
+        model.panel_visibility.last(),
+        Some(&("patterns".into(), false))
     );
 
     // 6. Rebuild re-runs stored op in place.

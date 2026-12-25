@@ -1,7 +1,7 @@
 {
   "id": "pattern-grid",
   "name": "Pattern Grid",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "min_host_version": "0.71.0",
   "description": "Creates editable cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi, leaf vein) on flat and curved faces.",
   "capabilities": [
@@ -322,14 +322,21 @@
       "timeline.roll_to",
       "timeline.roll_to_end"
     ],
+    "ribbon_groups": [
+      {
+        "label": "Pattern Grid",
+        "icon": "icons/pattern-grid.svg",
+        "entries": ["apply", "manage"]
+      }
+    ],
     "entries": [
       {
         "name": "apply",
         "effect": "edit",
         "input_schema": {
           "type": "object",
-          "title": "Pattern Grid",
-          "description": "Applies cut or raised geometric cell patterns to selected flat and curved faces. To edit, rebuild, or delete a saved pattern later, open Plugins › Pattern Grid › Pattern Grid Panel.",
+          "title": "Create Pattern",
+          "description": "Applies cut or raised geometric cell patterns to selected flat and curved faces.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-field-order": "declared",
           "required": ["faces"],
@@ -366,19 +373,14 @@
             "max_cells": { "$ref": "#/$defs/max_cells" },
             "group_timeline": { "$ref": "#/$defs/group_timeline" }
           }
-        },
-        "slots": [
-          { "kind": "ribbon", "name": "Model", "label": "Pattern Grid" },
-          { "kind": "ribbon", "name": "Surface", "label": "Pattern Grid" }
-        ]
+        }
       },
       {
         "name": "manage",
         "effect": "read",
-        "model_group": false,
         "input_schema": {
           "type": "object",
-          "title": "Pattern Grid Panel",
+          "title": "Manage Patterns",
           "description": "Open the Pattern Grid panel to view, edit, rebuild, or delete saved patterns in this design.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-dialog": false,
@@ -476,8 +478,18 @@
         }
       },
       {
+        "name": "close",
+        "effect": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {}
+        }
+      },
+      {
         "name": "refresh",
         "effect": "read",
+        "host_ui": false,
         "input_schema": {
           "type": "object",
           "additionalProperties": true,
@@ -510,7 +522,7 @@
                     { "label": "Edit", "icon": null, "entry": "edit" },
                     { "label": "Rebuild", "icon": null, "entry": "rebuild" },
                     { "label": "Delete", "icon": null, "entry": "remove" },
-                    { "label": "Refresh", "icon": null, "entry": "refresh" }
+                    { "label": "Close", "icon": null, "entry": "close" }
                   ]
                 }
               },

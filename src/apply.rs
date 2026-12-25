@@ -397,6 +397,7 @@ pub fn execute(runtime: &mut dyn Runtime, entry: &str, raw: &str) -> Result<Stri
     match entry {
         "apply" => handle_apply(&mut host, raw),
         "manage" => store::handle_manage(&mut host),
+        "close" => store::handle_close(&mut host),
         "select" => store::handle_select(&mut host, raw),
         "edit" => store::handle_edit(&mut host, raw),
         "update" => handle_update(&mut host, raw),
