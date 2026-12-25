@@ -150,7 +150,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 len2(c.center) + c.outer_radius + p.margin <= safe
             }
         });
-        let cells = filter_cells_by_classify(
+        let mut cells = filter_cells_by_classify(
             ctx,
             i,
             domain,
@@ -168,7 +168,23 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             },
             p.margin,
         )?;
-        if spherical_cut {
+        if spec.shape == CellShape::LeafVein {
+            simplify_leaf_vein_for_sphere(&mut cells, spec.size, spec.web);
+            if spherical_cut {
+                let max_rho = cells
+                    .iter()
+                    .flat_map(|c| c.check_points().iter().copied())
+                    .map(len2)
+                    .fold(0.0_f64, f64::max)
+                    .min(r * 0.95);
+                let patch_clearance = clearance(safe);
+                plan.extrude_sweep_distance = if convex {
+                    (r * 0.85).min(patch_clearance + p.depth + sag(r, max_rho) + 0.3)
+                } else {
+                    patch_clearance + p.depth + 0.3
+                };
+            }
+        } else if spherical_cut {
             plan.cut_to = cells
                 .first()
                 .and_then(|cell| map(b.x, b.y, pole, r * r, cell.center))
@@ -260,19 +276,49 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             if whole_seigaiha {
                 retain_whole_seigaiha_fans(&mut cells, seigaiha_expected);
             }
-            let cut_to = if spherical_cut {
-                // A classified opening on this patch identifies the original near-side sphere.
-                map(b.x, b.y, d, r * r, cells[0].center).map(round3)
+            let fast_leaf_vein = s.shape == CellShape::LeafVein;
+            if fast_leaf_vein {
+                simplify_leaf_vein_for_sphere(&mut cells, s.size, s.web);
+            }
+            let (cut_to, cut_distance, raised_distance, plane_clearance) = if fast_leaf_vein {
+                // Avoid SolidCraft's per-extrude `offset_surface` + `split_at_facing_side`
+                // on holed spheres; use the exact patch radial sag so every cell reaches
+                // full depth without colliding across adjacent cube faces.
+                let max_rho = cells
+                    .iter()
+                    .flat_map(|c| c.check_points().iter().copied())
+                    .map(len2)
+                    .fold(0.0_f64, f64::max)
+                    .min(r * 0.95);
+                let patch_sag = super::sag(r, max_rho);
+                let c = clearance(max_rho);
+                let cut_d = if convex {
+                    (r * 0.85).min(c + p.depth + patch_sag + 0.3)
+                } else {
+                    c + p.depth + 0.3
+                };
+                (None, cut_d, p.depth + patch_sag + 1.8, c)
             } else {
-                None
+                let cut_to = if spherical_cut {
+                    // A classified opening on this patch identifies the original near-side sphere.
+                    map(b.x, b.y, d, r * r, cells[0].center).map(round3)
+                } else {
+                    None
+                };
+                (
+                    cut_to,
+                    (r * 0.85).min(2. + p.depth + sag + 0.5),
+                    p.depth + sag + 1.8,
+                    clearance(half),
+                )
             };
             ops.push(RingOp {
-                plane: Plane::rounded(origin(d, clearance(half)), b.x, b.y),
+                plane: Plane::rounded(origin(d, plane_clearance), b.x, b.y),
                 cells,
                 cut_to,
-                cut_distance: (r * 0.85).min(2. + p.depth + sag + 0.5),
+                cut_distance,
                 raised_start_offset: (2. - p.depth).max(0.),
-                raised_distance: p.depth + sag + 1.8,
+                raised_distance,
                 ..Default::default()
             });
         }

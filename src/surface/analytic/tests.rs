@@ -523,6 +523,49 @@ fn sphere_reference_plans() {
         &[0., 0., 26.],
     );
 }
+
+#[test]
+fn sphere_leaf_vein_uses_fast_polygon_distance_cuts() {
+    let (face, edges) = fixture(Kind::Sphere, "full");
+    let input = FaceInput {
+        body: "full",
+        face: &face,
+        pick_point: face.point,
+        edges: &edges,
+        all_faces: &[],
+        all_edges: &edges,
+    };
+    for opts in [
+        json!({"faces":[{"body":"full","name":"wall"}],"shape":"leaf_vein","depth":2}),
+        json!({"faces":[{"body":"full","name":"wall"}],"shape":"leaf_vein","mode":"raised","depth":2}),
+    ] {
+        let p = Params::parse(&opts.to_string()).unwrap();
+        let mut runtime = Classifier;
+        let mut host = Host::new(&mut runtime);
+        let mut ctx = Context {
+            host: &mut host,
+            slices: vec![],
+        };
+        let plan = sphere(&mut ctx, &input, &p).unwrap();
+        let ops = plan.ops.expect("6-face sphere ops");
+        assert_eq!(ops.len(), 6);
+        for op in &ops {
+            assert!(
+                op.cut_to.is_none(),
+                "LeafVein sphere must not use to_offset"
+            );
+            assert!(!op.cells.is_empty());
+            assert!(op.cut_distance > 4.0 && op.cut_distance <= 24.0 * 0.85 + 1e-6);
+            for cell in &op.cells {
+                assert!(
+                    cell.arc_outline.is_empty(),
+                    "sphere LeafVein must emit pure polygons"
+                );
+                assert!(cell.vertices.len() >= 3 && cell.vertices.len() <= 16);
+            }
+        }
+    }
+}
 #[test]
 fn torus_reference_plans() {
     check(

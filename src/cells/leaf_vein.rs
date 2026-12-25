@@ -94,13 +94,22 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RowSeg {
+    ax: f64,
+    dy_limit: f64,
+    hypot: f64,
+    slope_rise: f64,
+    scaled_atan: f64,
+}
+
 struct Veins {
     layout: Layout,
     w: f64,
     h: f64,
     period: f64,
     rise: f64,
-    rows: Vec<Vec<usize>>,
+    rows: Vec<Vec<RowSeg>>,
     segments: Vec<Seg>,
     buds: Vec<Bud>,
     chain: u16,
@@ -141,6 +150,7 @@ impl Veins {
             (_, 2) => (0.56 + 0.12 * (length / 4.).min(1.), 0.55),
             (_, _) => (0.56, 0.53),
         };
+        let scale = self.layout.transverse_scale();
         let mut arc = 0.;
         let mut ra = base;
         let mut last_fork = 0.;
@@ -161,7 +171,15 @@ impl Veins {
                 last_fork = arc;
             }
             previous = angle;
-            self.rows[start + k].push(self.segments.len());
+            let dy = by - ay;
+            let slope = (bx - ax) / dy;
+            self.rows[start + k].push(RowSeg {
+                ax,
+                dy_limit: dy + 1e-8,
+                hypot: slope.hypot(1.),
+                slope_rise: slope * self.rise,
+                scaled_atan: (scale * slope).atan(),
+            });
             self.segments.push(Seg {
                 ax,
                 ay,
@@ -180,7 +198,7 @@ impl Veins {
     // this step. Test in the tip's winding on a periodic face.
     fn advance(&self, i: usize, x: f64, dx: f64) -> Step {
         let mut t = f64::INFINITY;
-        let mut approach = 0.;
+        let mut best_atan = None;
         let mut shared = false;
         let (mut left, mut right) = if self.period > 0. {
             (self.w, self.w)
@@ -195,8 +213,7 @@ impl Veins {
                 t = right / dx;
             }
         }
-        for &k in &self.rows[i] {
-            let s = self.segments[k];
+        for &s in &self.rows[i] {
             let offset = wrap_dx(s.ax - x, self.period);
             if offset.abs() < 1e-8 {
                 // An occupied fork would create a four-way crossing.
@@ -210,24 +227,30 @@ impl Veins {
                 shared = true;
                 continue;
             }
-            let dy = s.by - s.ay;
-            let slope = (s.bx - s.ax) / dy;
-            let perp = offset.abs() / slope.hypot(1.);
+            let perp = offset.abs() / s.hypot;
             if offset < 0. {
                 left = left.min(perp);
             } else {
                 right = right.min(perp);
             }
-            let relative = dx - slope * self.rise;
+            let relative = dx - s.slope_rise;
             if offset * relative > 0. {
                 let hit = offset / relative;
-                if hit * self.rise <= dy + 1e-8 && hit < t {
+                if hit * self.rise <= s.dy_limit && hit < t {
                     t = hit;
-                    let scale = self.layout.transverse_scale();
-                    approach = ((scale * slope).atan() - (scale * dx / self.rise).atan()).abs();
+                    best_atan = Some(s.scaled_atan);
                 }
             }
         }
+        let approach = if t <= 1.0 {
+            if let Some(a) = best_atan {
+                (a - (self.layout.transverse_scale() * dx / self.rise).atan()).abs()
+            } else {
+                0.
+            }
+        } else {
+            0.
+        };
         Step {
             hit: t,
             approach,
@@ -526,6 +549,14 @@ impl Veins {
     }
 }
 
+#[derive(Default)]
+struct ContourScratch {
+    next_edge: Vec<u32>,
+    edge_pt: Vec<[f32; 2]>,
+    visited: Vec<bool>,
+    active_edges: Vec<u32>,
+}
+
 /// Exact per-chain `(d1, d2)` SDF grid: tracks the closest chain `(d1, c1)` and
 /// the closest *distinct* chain `d2` at every pixel. Consecutive segments of the
 /// same vein merge with exact `min` (zero bloat), and `smin(d1, d2, k)` is applied
@@ -539,6 +570,8 @@ struct SdfGrid {
     ny: usize,
     periodic_x: bool,
     wrap_w: f64,
+    xs: Vec<f32>,
+    ys: Vec<f32>,
     d1: Vec<f32>,
     d2: Vec<f32>,
     c1: Vec<u16>,
@@ -576,6 +609,8 @@ impl SdfGrid {
         };
         let dy = h / (ny - 1) as f64;
         let n = nx * ny;
+        let xs = (0..nx).map(|ix| (x0 + ix as f64 * dx) as f32).collect();
+        let ys = (0..ny).map(|iy| (y0 + iy as f64 * dy) as f32).collect();
         Self {
             x0,
             y0,
@@ -585,6 +620,8 @@ impl SdfGrid {
             ny,
             periodic_x,
             wrap_w: if periodic_x { w } else { 0.0 },
+            xs,
+            ys,
             d1: vec![1e4_f32; n],
             d2: vec![1e4_f32; n],
             c1: vec![NO_CHAIN; n],
@@ -594,13 +631,14 @@ impl SdfGrid {
 
     fn splat_segment(&mut self, seg: Seg, influence_pad: f64) {
         let rmax = seg.ra.max(seg.rb);
-        let pad = rmax + influence_pad + self.dx.max(self.dy) * 2.0 + 1.0;
+        let pad = rmax + influence_pad + self.dx.max(self.dy) * 2.0 + 0.25;
+        let pad2 = pad * pad;
 
-        let min_y = seg.ay.min(seg.by) - pad;
-        let max_y = seg.ay.max(seg.by) + pad;
-        let iy0 = ((min_y - self.y0) / self.dy).floor().max(0.0) as usize;
-        let iy1 =
-            (((max_y - self.y0) / self.dy).ceil() as isize).clamp(0, self.ny as isize - 1) as usize;
+        let seg_y_lo = seg.ay.min(seg.by);
+        let seg_y_hi = seg.ay.max(seg.by);
+        let iy0 = ((seg_y_lo - pad - self.y0) / self.dy).floor().max(0.0) as usize;
+        let iy1 = (((seg_y_hi + pad - self.y0) / self.dy).ceil() as isize)
+            .clamp(0, self.ny as isize - 1) as usize;
         if iy0 > iy1 {
             return;
         }
@@ -609,6 +647,8 @@ impl SdfGrid {
         let bay = seg.by - seg.ay;
         let ax = wrap_x(seg.ax, self.x0, self.wrap_w);
         let bx = ax + bax;
+        let seg_x_lo = ax.min(bx);
+        let seg_x_hi = ax.max(bx);
         let l2 = (bax * bax + bay * bay) as f32;
         let ax_f = ax as f32;
         let ay_f = seg.ay as f32;
@@ -616,61 +656,155 @@ impl SdfGrid {
         let bay_f = bay as f32;
         let ra_f = seg.ra as f32;
         let dr_f = (seg.rb - seg.ra) as f32;
+        let rmax_f = rmax as f32;
         let ch = seg.chain;
+        let nx = self.nx;
+        let nx_i = nx as isize;
+        let wrap_f = self.wrap_w as f32;
+        let inv_dx = 1.0 / self.dx;
 
-        let min_x = ax.min(bx) - pad;
-        let max_x = ax.max(bx) + pad;
-        let ix0_i = ((min_x - self.x0) / self.dx).floor() as isize;
-        let ix1_i = ((max_x - self.x0) / self.dx).ceil() as isize;
-
-        let (start_x, end_x) = if self.periodic_x {
-            if (ix1_i - ix0_i + 1) as usize >= self.nx {
-                (0isize, self.nx as isize - 1)
+        // Helper to split the row's horizontal reach into 1 or 2 contiguous slices
+        // inside 0..nx (zero modulo arithmetic and zero branch in the inner loop).
+        let row_spans = |x_pad: f64| -> ([(usize, usize, f32); 2], usize) {
+            let ix0_i = ((seg_x_lo - x_pad - self.x0) * inv_dx).floor() as isize;
+            let ix1_i = ((seg_x_hi + x_pad - self.x0) * inv_dx).ceil() as isize;
+            let (start_x, end_x) = if self.periodic_x {
+                if (ix1_i - ix0_i + 1) as usize >= nx {
+                    (0isize, nx_i - 1)
+                } else {
+                    (ix0_i, ix1_i)
+                }
             } else {
-                (ix0_i, ix1_i)
+                (ix0_i.max(0), ix1_i.min(nx_i - 1))
+            };
+            if start_x > end_x {
+                return ([(0, 0, ax_f); 2], 0);
             }
-        } else {
-            (ix0_i.max(0), ix1_i.min(self.nx as isize - 1))
+            let mut spans = [(0usize, 0usize, ax_f); 2];
+            if self.periodic_x {
+                let len = (end_x - start_x + 1) as usize;
+                let k0 = start_x.div_euclid(nx_i);
+                let rem0 = start_x.rem_euclid(nx_i) as usize;
+                let first_end = (rem0 + len).min(nx);
+                spans[0] = (rem0, first_end, ax_f - k0 as f32 * wrap_f);
+                if rem0 + len > nx {
+                    spans[1] = (0, rem0 + len - nx, ax_f - (k0 + 1) as f32 * wrap_f);
+                    (spans, 2)
+                } else {
+                    (spans, 1)
+                }
+            } else {
+                spans[0] = (start_x as usize, end_x as usize + 1, ax_f);
+                (spans, 1)
+            }
         };
-        if start_x > end_x {
+
+        let xs = &self.xs;
+        let ys = &self.ys;
+        if l2 < 1e-10 {
+            let r_const = rmax_f;
+            for (iy, &y) in ys.iter().enumerate().take(iy1 + 1).skip(iy0) {
+                let y64 = self.y0 + iy as f64 * self.dy;
+                let dy_out = (seg_y_lo - y64).max(0.0).max(y64 - seg_y_hi);
+                if dy_out >= pad {
+                    continue;
+                }
+                let (spans, n_spans) = row_spans((pad2 - dy_out * dy_out).sqrt());
+                if n_spans == 0 {
+                    continue;
+                }
+                let pay = y - ay_f;
+                let pay2 = pay * pay;
+                let row = iy * nx;
+                let d1_row = &mut self.d1[row..row + nx];
+                let d2_row = &mut self.d2[row..row + nx];
+                let c1_row = &mut self.c1[row..row + nx];
+                for &(lo, hi, ax_shift) in &spans[..n_spans] {
+                    for ix in lo..hi {
+                        let cur_c1 = c1_row[ix];
+                        let limit = if cur_c1 == ch { d1_row[ix] } else { d2_row[ix] };
+                        let thresh = limit + r_const;
+                        if thresh <= 0.0 {
+                            continue;
+                        }
+                        let pax = xs[ix] - ax_shift;
+                        let dist_sq = pax * pax + pay2;
+                        if dist_sq >= thresh * thresh {
+                            continue;
+                        }
+                        let sd = dist_sq.sqrt() - r_const;
+                        if cur_c1 == ch {
+                            d1_row[ix] = sd;
+                        } else {
+                            let cur_d1 = d1_row[ix];
+                            if sd < cur_d1 {
+                                if cur_c1 != NO_CHAIN && cur_d1 < limit {
+                                    d2_row[ix] = cur_d1;
+                                }
+                                d1_row[ix] = sd;
+                                c1_row[ix] = ch;
+                            } else {
+                                d2_row[ix] = sd;
+                            }
+                        }
+                    }
+                }
+            }
             return;
         }
 
-        for iy in iy0..=iy1 {
-            let y = (self.y0 + iy as f64 * self.dy) as f32;
+        let inv_l2 = 1.0 / l2;
+        for (iy, &y) in ys.iter().enumerate().take(iy1 + 1).skip(iy0) {
+            let y64 = self.y0 + iy as f64 * self.dy;
+            let dy_out = (seg_y_lo - y64).max(0.0).max(y64 - seg_y_hi);
+            if dy_out >= pad {
+                continue;
+            }
+            let (spans, n_spans) = row_spans((pad2 - dy_out * dy_out).sqrt());
+            if n_spans == 0 {
+                continue;
+            }
             let pay = y - ay_f;
-            let row = iy * self.nx;
-            for ix_i in start_x..=end_x {
-                let (ix, x) = if self.periodic_x {
-                    let wrapped = ix_i.rem_euclid(self.nx as isize) as usize;
-                    let x_raw = self.x0 + ix_i as f64 * self.dx;
-                    (wrapped, x_raw as f32)
-                } else {
-                    (ix_i as usize, (self.x0 + ix_i as f64 * self.dx) as f32)
-                };
-                let pax = x - ax_f;
-                let sd = if l2 < 1e-10 {
-                    pax.hypot(pay) - ra_f.max(ra_f + dr_f)
-                } else {
-                    let t = ((pax * bax_f + pay * bay_f) / l2).clamp(0.0, 1.0);
+            let pay_bay = pay * bay_f;
+            let row = iy * nx;
+            let d1_row = &mut self.d1[row..row + nx];
+            let d2_row = &mut self.d2[row..row + nx];
+            let c1_row = &mut self.c1[row..row + nx];
+            for &(lo, hi, ax_shift) in &spans[..n_spans] {
+                for ix in lo..hi {
+                    let cur_c1 = c1_row[ix];
+                    let limit = if cur_c1 == ch { d1_row[ix] } else { d2_row[ix] };
+                    if limit + rmax_f <= 0.0 {
+                        continue;
+                    }
+                    let pax = xs[ix] - ax_shift;
+                    let t = ((pax * bax_f + pay_bay) * inv_l2).clamp(0.0, 1.0);
+                    let r = ra_f + dr_f * t;
+                    let thresh = limit + r;
+                    if thresh <= 0.0 {
+                        continue;
+                    }
                     let dx = pax - bax_f * t;
                     let dy = pay - bay_f * t;
-                    dx.hypot(dy) - (ra_f + dr_f * t)
-                };
-                let idx = row + ix;
-                let cur_c1 = self.c1[idx];
-                if cur_c1 == ch {
-                    if sd < self.d1[idx] {
-                        self.d1[idx] = sd;
+                    let dist_sq = dx * dx + dy * dy;
+                    if dist_sq >= thresh * thresh {
+                        continue;
                     }
-                } else if sd < self.d1[idx] {
-                    if cur_c1 != NO_CHAIN && self.d1[idx] < self.d2[idx] {
-                        self.d2[idx] = self.d1[idx];
+                    let sd = dist_sq.sqrt() - r;
+                    if cur_c1 == ch {
+                        d1_row[ix] = sd;
+                    } else {
+                        let cur_d1 = d1_row[ix];
+                        if sd < cur_d1 {
+                            if cur_c1 != NO_CHAIN && cur_d1 < limit {
+                                d2_row[ix] = cur_d1;
+                            }
+                            d1_row[ix] = sd;
+                            c1_row[ix] = ch;
+                        } else {
+                            d2_row[ix] = sd;
+                        }
                     }
-                    self.d1[idx] = sd;
-                    self.c1[idx] = ch;
-                } else if sd < self.d2[idx] {
-                    self.d2[idx] = sd;
                 }
             }
         }
@@ -847,13 +981,12 @@ impl SdfGrid {
         outer: &[Vec2],
         holes: &[Vec<Vec2>],
         margin: f64,
-        frame_k: f32,
         max_band: f64,
     ) -> Vec<f32> {
         let n = self.nx * self.ny;
         let mut d_outer_unsigned = vec![max_band as f32; n];
-        let band_pad = margin + frame_k as f64 + max_band;
-        splat_poly_unsigned_dist(self, outer, band_pad, &mut d_outer_unsigned);
+        // Pixels farther than `max_band` can never beat the `max_band` initial value.
+        splat_poly_unsigned_dist(self, outer, max_band, &mut d_outer_unsigned);
 
         let mut x_hits = Vec::with_capacity(32);
         let mut d_frame = vec![-1e3_f32; n];
@@ -882,7 +1015,7 @@ impl SdfGrid {
                     continue;
                 }
                 d_hole_unsigned.fill(max_band as f32);
-                splat_poly_unsigned_dist(self, hole, band_pad, &mut d_hole_unsigned);
+                splat_poly_unsigned_dist(self, hole, max_band, &mut d_hole_unsigned);
                 for iy in 0..self.ny {
                     let y = self.y0 + iy as f64 * self.dy;
                     scanline_intersections(hole, y, &mut x_hits);
@@ -909,13 +1042,30 @@ impl SdfGrid {
         d_frame
     }
 
-    fn extract_contours(&self) -> Vec<Vec<Vec2>> {
+    fn extract_contours(&self, scratch: &mut ContourScratch) -> Vec<Vec<Vec2>> {
         let nx = self.nx;
         let ny = self.ny;
         let n_cells_x = if self.periodic_x { nx } else { nx - 1 };
         let stride = nx * ny;
-        let mut next_edge = vec![u32::MAX; 2 * stride];
-        let mut edge_pt = vec![[0.0_f32; 2]; 2 * stride];
+        if scratch.next_edge.len() != 2 * stride {
+            scratch.next_edge.clear();
+            scratch.next_edge.resize(2 * stride, u32::MAX);
+            scratch.edge_pt.resize(2 * stride, [0.0_f32; 2]);
+            scratch.visited.clear();
+            scratch.visited.resize(2 * stride, false);
+            scratch.active_edges.clear();
+        } else {
+            for &e in &scratch.active_edges {
+                let idx = e as usize;
+                scratch.next_edge[idx] = u32::MAX;
+                scratch.visited[idx] = false;
+            }
+            scratch.active_edges.clear();
+        }
+        let next_edge = &mut scratch.next_edge;
+        let edge_pt = &mut scratch.edge_pt;
+        let visited = &mut scratch.visited;
+        let active_edges = &mut scratch.active_edges;
 
         let x0 = self.x0;
         let y0 = self.y0;
@@ -995,35 +1145,43 @@ impl SdfGrid {
                 };
                 let mut edge_id = |e: u8| -> u32 {
                     match e {
-                        0 => set_h(&mut edge_pt, iy, ix, v0, v1),
-                        1 => set_v(&mut edge_pt, iy, ix1, v1, v2),
-                        2 => set_h(&mut edge_pt, iy + 1, ix, v3, v2),
-                        _ => set_v(&mut edge_pt, iy, ix, v0, v3),
+                        0 => set_h(edge_pt, iy, ix, v0, v1),
+                        1 => set_v(edge_pt, iy, ix1, v1, v2),
+                        2 => set_h(edge_pt, iy + 1, ix, v3, v2),
+                        _ => set_v(edge_pt, iy, ix, v0, v3),
                     }
                 };
                 for &(a, b) in segs {
                     let ea = edge_id(a);
                     let eb = edge_id(b);
+                    if next_edge[ea as usize] == u32::MAX {
+                        active_edges.push(ea);
+                    }
                     next_edge[ea as usize] = eb;
                 }
             }
         }
 
-        let mut visited = vec![false; 2 * stride];
+        // Preserve exact ascending edge order so loop order matches a full scan.
+        active_edges.sort_unstable();
         let mut loops = Vec::new();
-        for start in 0..(2 * stride) {
-            if visited[start] || next_edge[start] == u32::MAX {
+        for &start in active_edges.iter() {
+            if visited[start as usize] {
                 continue;
             }
             let mut loop_pts = Vec::with_capacity(32);
-            let mut cur = start as u32;
+            let mut cur = start;
             let mut closed = false;
             while cur != u32::MAX && !visited[cur as usize] {
+                let nxt = next_edge[cur as usize];
+                if nxt == u32::MAX {
+                    break;
+                }
                 visited[cur as usize] = true;
                 let p = edge_pt[cur as usize];
                 loop_pts.push([p[0] as f64, p[1] as f64]);
-                cur = next_edge[cur as usize];
-                if cur == start as u32 {
+                cur = nxt;
+                if cur == start {
                     closed = true;
                     break;
                 }
@@ -1078,6 +1236,9 @@ fn scanline_intersections(poly: &[Vec2], y: f64, out: &mut Vec<f64>) {
 
 fn splat_poly_unsigned_dist(grid: &SdfGrid, poly: &[Vec2], pad: f64, dist_buf: &mut [f32]) {
     let n = poly.len();
+    let xs = &grid.xs;
+    let ys = &grid.ys;
+    let nx = grid.nx;
     for i in 0..n {
         let [ax, ay] = poly[i];
         let [bx, by] = poly[(i + 1) % n];
@@ -1095,22 +1256,36 @@ fn splat_poly_unsigned_dist(grid: &SdfGrid, poly: &[Vec2], pad: f64, dist_buf: &
         let bax_f = (bx - ax) as f32;
         let bay_f = (by - ay) as f32;
         let l2 = bax_f * bax_f + bay_f * bay_f;
-        for iy in iy0..=iy1 {
-            let y = (grid.y0 + iy as f64 * grid.dy) as f32;
+        if l2 < 1e-10 {
+            for iy in iy0..=iy1 {
+                let pay = ys[iy] - ay_f;
+                let pay2 = pay * pay;
+                let row = &mut dist_buf[iy * nx..iy * nx + nx];
+                for ix in ix0..=ix1 {
+                    let cur = row[ix];
+                    let pax = xs[ix] - ax_f;
+                    let d2 = pax * pax + pay2;
+                    if d2 < cur * cur {
+                        row[ix] = d2.sqrt();
+                    }
+                }
+            }
+            continue;
+        }
+        let inv_l2 = 1.0 / l2;
+        for (iy, &y) in ys.iter().enumerate().take(iy1 + 1).skip(iy0) {
             let pay = y - ay_f;
-            let row = iy * grid.nx;
+            let pay_bay = pay * bay_f;
+            let row = &mut dist_buf[iy * nx..iy * nx + nx];
             for ix in ix0..=ix1 {
-                let x = (grid.x0 + ix as f64 * grid.dx) as f32;
-                let pax = x - ax_f;
-                let d = if l2 < 1e-10 {
-                    pax.hypot(pay)
-                } else {
-                    let t = ((pax * bax_f + pay * bay_f) / l2).clamp(0.0, 1.0);
-                    (pax - bax_f * t).hypot(pay - bay_f * t)
-                };
-                let cell = &mut dist_buf[row + ix];
-                if d < *cell {
-                    *cell = d;
+                let cur = row[ix];
+                let pax = xs[ix] - ax_f;
+                let t = ((pax * bax_f + pay_bay) * inv_l2).clamp(0.0, 1.0);
+                let dx = pax - bax_f * t;
+                let dy = pay - bay_f * t;
+                let d2 = dx * dx + dy * dy;
+                if d2 < cur * cur {
+                    row[ix] = d2.sqrt();
                 }
             }
         }
@@ -1192,82 +1367,228 @@ fn rdp_closed(poly: &[Vec2], eps: f64) -> Vec<Vec2> {
     if res.len() >= 3 { res } else { poly.to_vec() }
 }
 
-/// Convert a simplified closed polygon into an exact tangent circular-arc
-/// `LWPOLYLINE` outline (`arc_outline`) plus smoothly sampled probe vertices.
-fn round_to_arc_outline(poly: &[Vec2], radius_frac: f64, tolerance: f64) -> Outline {
-    let n = poly.len();
+fn test_line_between(pts: &[Vec2], i0: usize, i1: usize, line_eps: f64) -> bool {
+    let n = pts.len();
+    let a = pts[i0];
+    let b = pts[i1 % n];
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let chord = (dx * dx + dy * dy).sqrt();
+    if chord < 1e-6 {
+        return false;
+    }
+    let ux = dx / chord;
+    let uy = dy / chord;
+    let rx = uy;
+    let ry = -ux;
+    let h = 0.5 * chord;
+    let mx = 0.5 * (a[0] + b[0]);
+    let my = 0.5 * (a[1] + b[1]);
+    let mut prev_lx = -h;
+    for k in (i0 + 1)..i1 {
+        let p = pts[k % n];
+        let px = p[0] - mx;
+        let py = p[1] - my;
+        let lx = px * ux + py * uy;
+        let ly = px * rx + py * ry;
+        if ly.abs() > line_eps || lx < prev_lx - line_eps || lx > h + line_eps {
+            return false;
+        }
+        prev_lx = lx;
+    }
+    h >= prev_lx - line_eps
+}
+
+fn test_arc_between(
+    pts: &[Vec2],
+    i0: usize,
+    i1: usize,
+    eps: f64,
+    line_eps: f64,
+    local: &mut Vec<Vec2>,
+) -> Option<f64> {
+    let n = pts.len();
+    let a = pts[i0];
+    let b = pts[i1 % n];
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let chord = (dx * dx + dy * dy).sqrt();
+    if chord < 1e-6 {
+        return None;
+    }
+    let ux = dx / chord;
+    let uy = dy / chord;
+    let rx = uy;
+    let ry = -ux;
+    let h = 0.5 * chord;
+    let h2 = h * h;
+    let mx = 0.5 * (a[0] + b[0]);
+    let my = 0.5 * (a[1] + b[1]);
+
+    local.clear();
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for k in (i0 + 1)..i1 {
+        let p = pts[k % n];
+        let px = p[0] - mx;
+        let py = p[1] - my;
+        let lx = px * ux + py * uy;
+        let ly = px * rx + py * ry;
+        local.push([lx, ly]);
+        let w = lx * lx + ly * ly - h2;
+        num += w * ly;
+        den += w * w;
+    }
+    if local.is_empty() {
+        return Some(0.0);
+    }
+    if den < 1e-12 {
+        return test_line_between(pts, i0, i1, eps).then_some(0.0);
+    }
+    let alpha = num / den;
+    let ah = alpha * h;
+    let bulge = if ah.abs() < 1e-9 {
+        -ah
+    } else {
+        (1.0 - (1.0 + 4.0 * ah * ah).sqrt()) / (2.0 * ah)
+    };
+    if bulge.abs() > 0.72 {
+        return None;
+    }
+    let s = bulge * h;
+    if s.abs() <= line_eps {
+        return test_line_between(pts, i0, i1, eps).then_some(0.0);
+    }
+    let yc = (s * s - h2) / (2.0 * s);
+    let r = (h2 + yc * yc).sqrt();
+    let sign_s = s.signum();
+    let mut prev_lx = -h;
+    for &[lx, ly] in local.iter() {
+        if ly * sign_s < -eps || lx < prev_lx - eps || lx > h + eps {
+            return None;
+        }
+        let dy_c = ly - yc;
+        if ((lx * lx + dy_c * dy_c).sqrt() - r).abs() > eps {
+            return None;
+        }
+        prev_lx = lx;
+    }
+    if h < prev_lx - eps {
+        return None;
+    }
+    let mid_eps = eps * 1.15;
+    let mut prev = [-h, 0.0];
+    for &cur in local.iter().chain(std::iter::once(&[h, 0.0])) {
+        let ml_x = 0.5 * (prev[0] + cur[0]);
+        let ml_y = 0.5 * (prev[1] + cur[1]) - yc;
+        if ((ml_x * ml_x + ml_y * ml_y).sqrt() - r).abs() > mid_eps {
+            return None;
+        }
+        prev = cur;
+    }
+    Some(bulge)
+}
+
+/// Fit a smooth closed curve directly with a compact sequence of circular arcs
+/// and straight segments within `fit_eps`, preferring straight sides whenever
+/// they cover most of an arc span so downstream curved-surface B-rep booleans
+/// stay compact and fast without losing the rounded organic silhouette.
+fn fit_arc_outline(
+    pts: &[Vec2],
+    fit_eps: f64,
+    line_eps: f64,
+    tolerance: f64,
+    local: &mut Vec<Vec2>,
+) -> Outline {
+    let n = pts.len();
     if n < 3 {
         return (vec![], vec![]);
     }
-    let mut edges = Vec::with_capacity(n);
+    // Start at the sharpest corner so segmentation aligns with junctions.
+    let mut best_k = 0usize;
+    let mut best_dot = 2.0_f64;
     for i in 0..n {
-        let p0 = poly[i];
-        let p1 = poly[(i + 1) % n];
-        let d = sub2(p1, p0);
-        edges.push((d, len2(d)));
-    }
-
-    let mut trim = vec![0.0_f64; n];
-    let mut turn_info = vec![(0.0_f64, 0.0_f64); n];
-    for i in 0..n {
-        let (e0, l0) = edges[(i + n - 1) % n];
-        let (e1, l1) = edges[i];
-        if l0 < 1e-5 || l1 < 1e-5 {
-            continue;
-        }
-        let u0 = [-e0[0] / l0, -e0[1] / l0];
-        let u1 = [e1[0] / l1, e1[1] / l1];
-        let dot = dot2(u0, u1).clamp(-1.0, 1.0);
-        let theta = dot.acos();
-        if theta < 0.08 || (PI - theta) < 0.05 {
-            continue;
-        }
-        let cross = e0[0] * e1[1] - e0[1] * e1[0];
-        if cross.abs() < 1e-9 {
-            continue;
-        }
-        trim[i] = l0.min(l1) * radius_frac;
-        turn_info[i] = (theta, cross.signum());
-    }
-
-    for i in 0..n {
-        let l = edges[i].1;
-        let next = (i + 1) % n;
-        let sum = trim[i] + trim[next];
-        if sum > 0.96 * l && sum > 1e-9 {
-            let scale = 0.96 * l / sum;
-            trim[i] *= scale;
-            trim[next] *= scale;
-        }
-    }
-
-    let mut raw_outline: Vec<(Vec2, f64)> = Vec::with_capacity(n * 2);
-
-    for i in 0..n {
-        let vi = poly[i];
-        let (e0, l0) = edges[(i + n - 1) % n];
-        let (e1, l1) = edges[i];
-        let d = trim[i];
-        let (theta, sign) = turn_info[i];
-        if d > 0.03 && sign != 0.0 && l0 > 1e-5 && l1 > 1e-5 {
-            let p_in = [vi[0] - (e0[0] / l0) * d, vi[1] - (e0[1] / l0) * d];
-            let p_out = [vi[0] + (e1[0] / l1) * d, vi[1] + (e1[1] / l1) * d];
-            if len2(sub2(p_out, p_in)) < 0.03 {
-                raw_outline.push((vi, 0.0));
-
-                continue;
+        let a = pts[(i + n - 1) % n];
+        let b = pts[i];
+        let c = pts[(i + 1) % n];
+        let ux = b[0] - a[0];
+        let uy = b[1] - a[1];
+        let vx = c[0] - b[0];
+        let vy = c[1] - b[1];
+        let denom = ((ux * ux + uy * uy) * (vx * vx + vy * vy)).sqrt();
+        if denom > 1e-12 {
+            let dot = ((ux * vx + uy * vy) / denom).clamp(-1.0, 1.0);
+            if dot < best_dot {
+                best_dot = dot;
+                best_k = i;
             }
-            let sweep = PI - theta;
-            let bulge = sign * (0.25 * sweep).tan();
-            raw_outline.push((p_in, bulge));
-            raw_outline.push((p_out, 0.0));
-        } else {
-            raw_outline.push((vi, 0.));
         }
     }
-    let mut outline: Vec<(Vec2, f64)> = Vec::with_capacity(raw_outline.len());
-    for (pt, bulge) in raw_outline {
-        if let Some(last) = outline.last_mut()
+    let mut rot = Vec::with_capacity(n);
+    rot.extend_from_slice(&pts[best_k..]);
+    rot.extend_from_slice(&pts[..best_k]);
+
+    let mut outline: Vec<(Vec2, f64)> = Vec::with_capacity(12);
+    let mut cur = 0usize;
+    while cur < n {
+        let hi = if cur == 0 {
+            n.saturating_sub(2)
+        } else if outline.len() == 1 {
+            n.saturating_sub(1)
+        } else {
+            n
+        };
+        // Galloping + binary search for the longest straight line span.
+        let mut line_end = cur + 1;
+        if cur + 2 <= hi && test_line_between(&rot, cur, cur + 2, line_eps) {
+            line_end = cur + 2;
+            let mut step = 2usize;
+            while line_end + step <= hi && test_line_between(&rot, cur, line_end + step, line_eps) {
+                line_end += step;
+                step *= 2;
+            }
+            let mut lo = line_end;
+            let mut upper = (line_end + step).min(hi + 1);
+            while lo + 1 < upper {
+                let mid = lo + (upper - lo) / 2;
+                if test_line_between(&rot, cur, mid, line_eps) {
+                    lo = mid;
+                } else {
+                    upper = mid;
+                }
+            }
+            line_end = lo;
+        }
+        let mut arc_end = line_end;
+        let mut arc_bulge = 0.0;
+        let mut fails = 0usize;
+        let arc_start = (line_end + 1).max(cur + 2);
+        for end in arc_start..=hi {
+            if let Some(b) = test_arc_between(&rot, cur, end, fit_eps, line_eps, local) {
+                arc_end = end;
+                arc_bulge = b;
+                fails = 0;
+            } else {
+                fails += 1;
+                if fails >= 4 {
+                    break;
+                }
+            }
+        }
+        let (chosen_end, chosen_bulge) =
+            if line_end >= cur + 2 && (line_end - cur) as f64 >= 0.55 * (arc_end - cur) as f64 {
+                (line_end, 0.0)
+            } else {
+                (arc_end, arc_bulge)
+            };
+        outline.push((rot[cur], chosen_bulge));
+        cur = chosen_end;
+    }
+
+    // Drop degenerate tiny straight connectors if any formed at loop closure.
+    let mut clean: Vec<(Vec2, f64)> = Vec::with_capacity(outline.len());
+    for (pt, bulge) in outline {
+        if let Some(last) = clean.last_mut()
             && last.1.abs() < 1e-9
             && dist_sq2(last.0, pt) < 0.035 * 0.035
         {
@@ -1275,30 +1596,30 @@ fn round_to_arc_outline(poly: &[Vec2], radius_frac: f64, tolerance: f64) -> Outl
             last.1 = bulge;
             continue;
         }
-        outline.push((pt, bulge));
+        clean.push((pt, bulge));
     }
-    if outline.len() >= 2
-        && outline.last().unwrap().1.abs() < 1e-9
-        && dist_sq2(outline.last().unwrap().0, outline[0].0) < 0.035 * 0.035
+    if clean.len() >= 2
+        && clean.last().unwrap().1.abs() < 1e-9
+        && dist_sq2(clean.last().unwrap().0, clean[0].0) < 0.035 * 0.035
     {
-        let last_pt = outline.pop().unwrap().0;
-        outline[0].0 = [
-            0.5 * (outline[0].0[0] + last_pt[0]),
-            0.5 * (outline[0].0[1] + last_pt[1]),
+        let last_pt = clean.pop().unwrap().0;
+        clean[0].0 = [
+            0.5 * (clean[0].0[0] + last_pt[0]),
+            0.5 * (clean[0].0[1] + last_pt[1]),
         ];
     }
 
-    let mut sampled = Vec::with_capacity(outline.len() * 2);
-    for (i, &(a, bulge)) in outline.iter().enumerate() {
+    let mut sampled = Vec::with_capacity(clean.len() * 4);
+    for (i, &(a, bulge)) in clean.iter().enumerate() {
         sample_arc(
             a,
-            outline[(i + 1) % outline.len()].0,
+            clean[(i + 1) % clean.len()].0,
             bulge,
             tolerance,
             &mut sampled,
         );
     }
-    (outline, sampled)
+    (clean, sampled)
 }
 
 // Tessellate the *final* DXF segments, including endpoints moved by the
@@ -1319,15 +1640,52 @@ fn sample_arc(a: Vec2, b: Vec2, bulge: f64, tolerance: f64, out: &mut Vec<Vec2>)
 }
 
 fn web_clear(a: &[Vec2], b: &[Vec2], shift: f64, gap: f64) -> bool {
-    let near = |p, x, y| dist_sq2(p, closest_on_segment2(x, y, p)) < gap * gap;
+    let gap_sq = gap * gap;
+    let near = |p, x, y| dist_sq2(p, closest_on_segment2(x, y, p)) < gap_sq;
     let side =
         |u: Vec2, v: Vec2, p: Vec2| (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0]);
+    let ba = bounds(a);
+    let bb = bounds(b);
+    let overlap_u0 = ba.u_min.max(bb.u_min + shift) - gap;
+    let overlap_u1 = ba.u_max.min(bb.u_max + shift) + gap;
+    let overlap_v0 = ba.v_min.max(bb.v_min) - gap;
+    let overlap_v1 = ba.v_max.min(bb.v_max) + gap;
+    if overlap_u0 > overlap_u1 || overlap_v0 > overlap_v1 {
+        return true;
+    }
+    let mut b_edges: Vec<(Vec2, Vec2)> = Vec::new();
+    for (mut x, mut y) in edges2(b) {
+        x[0] += shift;
+        y[0] += shift;
+        if x[0].max(y[0]) < overlap_u0
+            || x[0].min(y[0]) > overlap_u1
+            || x[1].max(y[1]) < overlap_v0
+            || x[1].min(y[1]) > overlap_v1
+        {
+            continue;
+        }
+        b_edges.push((x, y));
+    }
+    if b_edges.is_empty() {
+        return true;
+    }
     for (p, q) in edges2(a) {
-        let left = p[0].min(q[0]) - gap - shift;
-        let right = p[0].max(q[0]) + gap - shift;
-        let bottom = p[1].min(q[1]) - gap;
-        let top = p[1].max(q[1]) + gap;
-        for (mut x, mut y) in edges2(b) {
+        let p_min_x = p[0].min(q[0]);
+        let p_max_x = p[0].max(q[0]);
+        let p_min_y = p[1].min(q[1]);
+        let p_max_y = p[1].max(q[1]);
+        if p_max_x < overlap_u0
+            || p_min_x > overlap_u1
+            || p_max_y < overlap_v0
+            || p_min_y > overlap_v1
+        {
+            continue;
+        }
+        let left = p_min_x - gap;
+        let right = p_max_x + gap;
+        let bottom = p_min_y - gap;
+        let top = p_max_y + gap;
+        for &(x, y) in &b_edges {
             if x[0].max(y[0]) < left
                 || x[0].min(y[0]) > right
                 || x[1].max(y[1]) < bottom
@@ -1335,8 +1693,6 @@ fn web_clear(a: &[Vec2], b: &[Vec2], shift: f64, gap: f64) -> bool {
             {
                 continue;
             }
-            x[0] += shift;
-            y[0] += shift;
             if near(p, x, y)
                 || near(q, x, y)
                 || near(x, p, q)
@@ -1485,10 +1841,16 @@ fn build_leaf_veins_local(
             splat_pad_fine,
         );
     }
+    let min_area = (0.15 * size * size).max(0.50);
+    let (fit_eps, line_eps) = fit_tolerances(size, web);
+    // Offset the SDF border inward by the extra arc-fitting slack so relaxed
+    // arcs never bow outside the requested margin.
+    let frame_margin = margin + (fit_eps - 0.06).max(0.0);
     // Only the vein distances change when adding bridges. Rasterize
     // the polygon and its cutouts once, including on dense CAD contours.
-    let frame = boundary
-        .map(|(outer, holes)| fine.polygon_frame(outer, holes, margin, frame_k_fine, size * 1.4));
+    let frame =
+        boundary.map(|(outer, holes)| fine.polygon_frame(outer, holes, frame_margin, size * 1.4));
+    let mut contour_scratch = ContourScratch::default();
     let mut pass = 0;
     let loops = loop {
         if let Some(dist) = &frame {
@@ -1497,9 +1859,9 @@ fn build_leaf_veins_local(
                 fine.field[i] = smin_f32(dv, wall, frame_k_fine);
             }
         } else {
-            fine.resolve_rect_frame(margin, smin_k_fine, frame_k_fine);
+            fine.resolve_rect_frame(frame_margin, smin_k_fine, frame_k_fine);
         }
-        let loops = fine.extract_contours();
+        let loops = fine.extract_contours(&mut contour_scratch);
         if pass == 4 {
             break loops;
         }
@@ -1511,14 +1873,14 @@ fn build_leaf_veins_local(
         next_chain = next;
         pass += 1;
     };
+    drop(contour_scratch);
     drop(frame);
-    let min_area = (0.15 * size * size).max(0.50);
-    let rdp_eps = (0.010 * size).clamp(0.03, 0.20).min(0.08 * web);
 
     let tolerance = (web * 0.005).min(0.012);
     let gap = web + 2. * tolerance;
     let mut boxes: Vec<Domain2D> = Vec::with_capacity(loops.len());
     let mut out: Vec<Outline> = Vec::with_capacity(loops.len());
+    let mut local_scratch: Vec<Vec2> = Vec::with_capacity(64);
     for mut lp in loops {
         let area = poly_area2(&lp);
         if area.abs() < min_area {
@@ -1528,12 +1890,12 @@ fn build_leaf_veins_local(
             lp.reverse();
         }
 
-        let smoothed = chaikin_closed(&rdp_closed(&lp, (size * 0.017).min(0.090 * web)), 3);
-        let simplified = rdp_closed(&smoothed, rdp_eps);
-        if simplified.len() < 3 {
+        let smoothed = chaikin_closed(&rdp_closed(&lp, (size * 0.017).min(0.090 * web)), 2);
+        if smoothed.len() < 3 {
             continue;
         }
-        let (arc_outline, sampled) = round_to_arc_outline(&simplified, 0.48, tolerance);
+        let (arc_outline, sampled) =
+            fit_arc_outline(&smoothed, fit_eps, line_eps, tolerance, &mut local_scratch);
         if arc_outline.len() < 3 || sampled.len() < 3 {
             continue;
         }
@@ -1586,6 +1948,174 @@ fn candidate_from_outline(
 /// Generate leaf-vein cells inside a rectangular (or periodic cylindrical) domain.
 pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
     generate_with_boundary(domain, None, spec, margin)
+}
+
+fn fit_tolerances(size: f64, web: f64) -> (f64, f64) {
+    let fit_eps = (0.032 * size).clamp(0.08, 0.40).min(0.14 * web);
+    let line_eps = fit_eps * 0.90;
+    (fit_eps, line_eps)
+}
+
+fn poly_self_intersects(poly: &[Vec2]) -> bool {
+    let n = poly.len();
+    if n < 4 {
+        return false;
+    }
+    let orient =
+        |a: Vec2, b: Vec2, c: Vec2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        for j in (i + 2)..n {
+            if i == 0 && j + 1 == n {
+                continue;
+            }
+            let c = poly[j];
+            let d = poly[(j + 1) % n];
+            if a[0].max(b[0]) < c[0].min(d[0])
+                || c[0].max(d[0]) < a[0].min(b[0])
+                || a[1].max(b[1]) < c[1].min(d[1])
+                || c[1].max(d[1]) < a[1].min(b[1])
+            {
+                continue;
+            }
+            if orient(a, b, c) * orient(a, b, d) <= 0.0 && orient(c, d, a) * orient(c, d, b) <= 0.0
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn fit_poly_outline(pts: &[Vec2], eps: f64) -> Vec<Vec2> {
+    let n = pts.len();
+    if n < 3 {
+        return vec![];
+    }
+    let mut best_k = 0usize;
+    let mut best_dot = 2.0_f64;
+    for i in 0..n {
+        let a = pts[(i + n - 1) % n];
+        let b = pts[i];
+        let c = pts[(i + 1) % n];
+        let ux = b[0] - a[0];
+        let uy = b[1] - a[1];
+        let vx = c[0] - b[0];
+        let vy = c[1] - b[1];
+        let denom = ((ux * ux + uy * uy) * (vx * vx + vy * vy)).sqrt();
+        if denom > 1e-12 {
+            let dot = ((ux * vx + uy * vy) / denom).clamp(-1.0, 1.0);
+            if dot < best_dot {
+                best_dot = dot;
+                best_k = i;
+            }
+        }
+    }
+    let mut rot = Vec::with_capacity(n);
+    rot.extend_from_slice(&pts[best_k..]);
+    rot.extend_from_slice(&pts[..best_k]);
+
+    let mut poly: Vec<Vec2> = Vec::with_capacity(12);
+    let mut cur = 0usize;
+    while cur < n {
+        let hi = if cur == 0 {
+            n.saturating_sub(2)
+        } else if poly.len() == 1 {
+            n.saturating_sub(1)
+        } else {
+            n
+        };
+        let mut line_end = cur + 1;
+        if cur + 2 <= hi && test_line_between(&rot, cur, cur + 2, eps) {
+            line_end = cur + 2;
+            let mut step = 2usize;
+            while line_end + step <= hi && test_line_between(&rot, cur, line_end + step, eps) {
+                line_end += step;
+                step *= 2;
+            }
+            let mut lo = line_end;
+            let mut upper = (line_end + step).min(hi + 1);
+            while lo + 1 < upper {
+                let mid = lo + (upper - lo) / 2;
+                if test_line_between(&rot, cur, mid, eps) {
+                    lo = mid;
+                } else {
+                    upper = mid;
+                }
+            }
+            line_end = lo;
+        }
+        poly.push(rot[cur]);
+        cur = line_end;
+    }
+
+    let mut clean: Vec<Vec2> = Vec::with_capacity(poly.len());
+    for pt in poly {
+        if let Some(last) = clean.last_mut()
+            && dist_sq2(*last, pt) < 0.035 * 0.035
+        {
+            *last = [0.5 * (last[0] + pt[0]), 0.5 * (last[1] + pt[1])];
+            continue;
+        }
+        clean.push(pt);
+    }
+    if clean.len() >= 2 && dist_sq2(*clean.last().unwrap(), clean[0]) < 0.035 * 0.035 {
+        let last_pt = clean.pop().unwrap();
+        clean[0] = [
+            0.5 * (clean[0][0] + last_pt[0]),
+            0.5 * (clean[0][1] + last_pt[1]),
+        ];
+    }
+    clean
+}
+
+/// Convert LeafVein cells into compact straight-sided polygons for spherical
+/// extrusions so side walls are planar (analytic Plane∩Sphere circles instead
+/// of 4th-degree Cylinder∩Sphere NURBS SSI).
+pub fn simplify_for_sphere(cells: &mut [CellCandidate], size: f64, web: f64) {
+    let size = size.max(0.4);
+    let web = web.max(0.2);
+    let base_eps = (0.045 * size).clamp(0.12, 0.45).min(0.18 * web);
+    for cell in cells {
+        if cell.vertices.len() < 3 {
+            continue;
+        }
+        let orig_area = poly_area2(&cell.vertices).abs();
+        let mut chosen = None;
+        for scale in [1.0, 0.5, 0.25] {
+            let poly = fit_poly_outline(&cell.vertices, base_eps * scale);
+            if poly.len() >= 3
+                && poly_area2(&poly).abs() >= 0.5 * orig_area
+                && !poly_self_intersects(&poly)
+            {
+                chosen = Some(poly);
+                break;
+            }
+        }
+        if let Some(mut poly) = chosen {
+            if poly_area2(&poly) < 0.0 {
+                poly.reverse();
+            }
+            let center = centroid(&poly);
+            cell.outer_radius = radius_sq(&poly, center).sqrt();
+            cell.center = center;
+            cell.vertices = poly;
+            cell.arc_outline.clear();
+        }
+    }
+}
+
+/// Re-fit a clipped LeafVein boundary polygon into compact DXF arcs and lines
+/// so clipped border cells don't emit dense tessellated polylines.
+pub(super) fn refit_clipped(poly: &[Vec2], size: f64, web: f64) -> Vec<(Vec2, f64)> {
+    let size = size.max(0.4);
+    let web = web.max(0.2);
+    let (fit_eps, line_eps) = fit_tolerances(size, web);
+    let tolerance = (web * 0.005).min(0.012);
+    let mut local = Vec::with_capacity(64);
+    let (outline, _) = fit_arc_outline(poly, fit_eps, line_eps, tolerance, &mut local);
+    if outline.len() >= 3 { outline } else { vec![] }
 }
 
 /// Generate leaf-vein cells whose organic SDF frame directly conforms to an

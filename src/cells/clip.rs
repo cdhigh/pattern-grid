@@ -450,8 +450,12 @@ pub fn clip_cells_to_boundary(
         cell.slot_half_len = 0.;
         cell.outer_radius = radius_sq(&clipped, center).sqrt();
         cell.check_points.clear();
+        cell.arc_outline = if spec.shape == CellShape::LeafVein {
+            super::leaf_vein::refit_clipped(&clipped, spec.size, spec.web)
+        } else {
+            vec![]
+        };
         cell.vertices = clipped;
-        cell.arc_outline.clear();
         out.push(cell);
     }
     if whole_seigaiha {

@@ -380,10 +380,15 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
             .filter(|(cmd, _)| cmd == "sketch.insert_dxf")
         {
             assert!(args.get("plane").is_some(), "{shape}");
-            if matches!(shape, "concentric" | "seigaiha" | "leaf_vein") {
+            if matches!(shape, "concentric" | "seigaiha") {
                 assert!(
                     args["text"].as_str().unwrap().contains("\n42\n"),
                     "{shape}: expected exact DXF arcs"
+                );
+            } else if shape == "leaf_vein" {
+                assert!(
+                    !args["text"].as_str().unwrap().contains("\n42\n"),
+                    "leaf_vein on sphere should emit straight polygon DXF to avoid Cylinder∩Sphere SSI"
                 );
             }
         }
@@ -392,11 +397,22 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
             .iter()
             .filter(|(cmd, _)| cmd == "solid.extrude")
         {
-            assert_eq!(args["to_offset"], 2., "{shape}");
-            assert!(
-                args["to"].is_array() && args.get("distance").is_none(),
-                "{shape}"
-            );
+            if shape == "leaf_vein" {
+                assert!(
+                    args.get("to").is_none()
+                        && args.get("to_offset").is_none()
+                        && args["distance"]
+                            .as_f64()
+                            .is_some_and(|d| d > 4. && d <= 20.4),
+                    "leaf_vein on sphere should use bounded distance extrude"
+                );
+            } else {
+                assert_eq!(args["to_offset"], 2., "{shape}");
+                assert!(
+                    args["to"].is_array() && args.get("distance").is_none(),
+                    "{shape}"
+                );
+            }
         }
     }
 }

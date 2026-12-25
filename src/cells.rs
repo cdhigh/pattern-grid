@@ -13,6 +13,7 @@ mod stripe;
 pub use clip::clip_cells_to_boundary;
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
 pub use leaf_vein::generate_bounded as generate_leaf_vein_bounded;
+pub(crate) use leaf_vein::simplify_for_sphere as simplify_leaf_vein_for_sphere;
 pub(crate) use seigaiha::{
     fan_band_count as seigaiha_fan_count, retain_whole_fans as retain_whole_seigaiha_fans,
 };
