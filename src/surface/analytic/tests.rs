@@ -43,6 +43,7 @@ fn fixture(kind: Kind, body: &str) -> (ModelFace, Vec<ModelEdge>) {
             _ => ([r, 0., z], [-r, 0., z], [r, 0., z]),
         };
         ModelEdge {
+            index: 0,
             name: "wall|cap".into(),
             start,
             mid,
@@ -130,6 +131,7 @@ fn check(
         edges: &edges,
         all_faces: &[],
         all_edges: &edges,
+        stitch: None,
     };
     options["faces"] = json!([{"body":body,"name":"wall"}]);
     if options.get("depth").is_none() {
@@ -141,6 +143,7 @@ fn check(
     let mut ctx = Context {
         host: &mut host,
         slices: vec![],
+        refs: Default::default(),
     };
     let plan = match kind {
         Kind::Cylinder => cylinder(&mut ctx, &input, &p),
@@ -221,8 +224,8 @@ fn cylinder_reference_plans() {
         json!({"shape":"circle","mode":"raised"}),
         &[119],
         0.,
-        354.176662079,
-        &[-55.439870357, 2.603362393],
+        358.147158502,
+        &[-55.439870357, 2.774733613],
     );
     check(
         Kind::Cylinder,
@@ -230,8 +233,8 @@ fn cylinder_reference_plans() {
         json!({"shape":"slot","angle":15}),
         &[25],
         0.,
-        178.370125671,
-        &[16.290293413, 3.010528051],
+        176.607753030,
+        &[15.780664291, 2.933011255],
     );
 }
 #[test]
@@ -310,6 +313,7 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         ..Default::default()
     };
     let edges = vec![ModelEdge {
+        index: 0,
         name: "wall|base".into(),
         start: [50., 0., 0.],
         mid: [-50., 0., 0.],
@@ -323,6 +327,7 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         edges: &edges,
         all_faces: &[],
         all_edges: &edges,
+        stitch: None,
     };
     for (shape, dot_grid, mode) in [
         ("voronoi", "hexagonal", "cut"),
@@ -348,6 +353,7 @@ fn procedural_cone_respects_bottom_margin_across_sector() {
         let mut ctx = Context {
             host: &mut host,
             slices: vec![],
+            refs: Default::default(),
         };
         let plan = cone(&mut ctx, &input, &p).unwrap();
         let ops = plan.ops.unwrap();
@@ -415,6 +421,7 @@ fn cone_stripes_uses_single_meridian_rib_and_circular_pattern() {
     };
     let edges = vec![
         ModelEdge {
+            index: 0,
             name: "cap_wall|top".into(),
             start: [r_top, 0., 20.],
             mid: [-r_top, 0., 20.],
@@ -422,6 +429,7 @@ fn cone_stripes_uses_single_meridian_rib_and_circular_pattern() {
             length: TAU * r_top,
         },
         ModelEdge {
+            index: 1,
             name: "cap_wall|bot".into(),
             start: [r_bot, 0., 0.],
             mid: [-r_bot, 0., 0.],
@@ -436,6 +444,7 @@ fn cone_stripes_uses_single_meridian_rib_and_circular_pattern() {
         edges: &edges,
         all_faces: &[],
         all_edges: &edges,
+        stitch: None,
     };
     for (mode, end_style, expected_kind) in [
         ("raised", "rounded", CellKind::Slot),
@@ -460,6 +469,7 @@ fn cone_stripes_uses_single_meridian_rib_and_circular_pattern() {
         let mut ctx = Context {
             host: &mut host,
             slices: vec![],
+            refs: Default::default(),
         };
         let plan = cone(&mut ctx, &input, &p).unwrap();
         let ops = plan.ops.unwrap();
@@ -535,6 +545,7 @@ fn sphere_leaf_vein_uses_fast_polygon_distance_cuts() {
         edges: &edges,
         all_faces: &[],
         all_edges: &edges,
+        stitch: None,
     };
     for opts in [
         json!({"faces":[{"body":"full","name":"wall"}],"shape":"leaf_vein","depth":2}),
@@ -546,6 +557,7 @@ fn sphere_leaf_vein_uses_fast_polygon_distance_cuts() {
         let mut ctx = Context {
             host: &mut host,
             slices: vec![],
+            refs: Default::default(),
         };
         let plan = sphere(&mut ctx, &input, &p).unwrap();
         let ops = plan.ops.expect("6-face sphere ops");
@@ -590,6 +602,7 @@ fn sphere_gradient_uses_circular_rosettes_and_fast_distance_cuts() {
         edges: &[],
         all_faces: &[],
         all_edges: &[],
+        stitch: None,
     };
     struct Ball(f64);
     impl Runtime for Ball {
@@ -633,6 +646,7 @@ fn sphere_gradient_uses_circular_rosettes_and_fast_distance_cuts() {
     let mut ctx = Context {
         host: &mut host,
         slices: vec![],
+        refs: Default::default(),
     };
     let plan = sphere(&mut ctx, &input, &p).unwrap();
     let ops = plan.ops.unwrap();

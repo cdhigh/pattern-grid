@@ -22,13 +22,16 @@
 
 ![15 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
 
-- **Flexible Layouts**: Hexagonal, Square, and Fibonacci spiral layouts (for Polygon, Circle, Slot, and Quatrefoil), plus concentric radial **Gradient** layout for Circle (largest at center, tapering outward to a configurable minimum diameter).
-- **Flat & Curved Surface Support**:
+- **Flexible Layouts**: Hexagonal, Square, Fibonacci spiral, and **Gradient** layouts for Polygon, Circle, Slot, and Quatrefoil — supporting **Radial (center → edge)**, **Radial (edge → center)**, and **Linear (along angle)** size transitions with configurable **Min size**.
+- **Flat, Curved & Multi-Face Seamless Stitching**:
   - **Conformal wrap** follows cylinders (with seamless 360° wrap), cones, spheres (with constant radial depth), torus, revolved surfaces, and freeform walls.
   - **Straight cut** projects along a single direction across planar or curved faces.
-- **Cut or Raised Mode**: Cut vent grilles, weight-reduction pockets, or through-holes, or raise textured grip surfaces.
-- **Edge Clipping & Margins**: Choose **Snap** (cut along grid lines), **Free** (trim to boundary), or **Whole cells only**, plus a configurable border **Margin**.
-- **Editable Saved Patterns**: Patterns are grouped as **PG** on the timeline and saved inside `.sc` designs so you can edit parameters, rebuild after upstream changes, or delete them cleanly in one Undo step.
+  - **Coplanar & Coaxial Stitching**: Selecting multiple coplanar flat faces or coaxial cylindrical bands automatically aligns their coordinate frame, grid phase, and procedural/gradient continuity across face boundaries.
+  - **Seamless Across Bends (Optional)**: Enable **Seamless across bends** to unwrap adjacent flat, chamfered, and filleted faces sharing parallel edges into one continuous pattern with no solid border between them.
+- **Cut, Raised, New Body & Invert Modes**: Cut blind recesses, **To Next** first-wall openings (flat faces), or **Through All** perforations (flat faces or straight cut); raise textured grip surfaces; or extrude a standalone **New body** (defaults **Invert (keep frame)** on to produce a single perforated grille body; if **Invert** is unchecked and multiple cell bodies are created, they are automatically grouped into one **PG** browser folder). Toggle **Invert (keep frame)** on flat faces to cut or extrude the surrounding web/frame instead of the cells, with optional **Taper angle** (±45° draft) and exact DXF-arc **Corner radius**.
+- **Region Masks, Keep-outs & Alignment**: Restrict patterns to closed sketch **Region profiles**, exclude **Keep-out profiles** (logos, bosses, mounting holes), pin the layout to an **Origin anchor** (vertex or sketch point), and align the 0° lattice axis to an **Align edge**.
+- **Exact-Arc Edge Clipping & Margins**: Choose **Snap** (cut along grid lines), **Free** (trim to boundary — preserving exact DXF circular arcs on clipped circles, slots, concentric rings, and Seigaiha arcs), or **Whole cells only**, plus a configurable border **Margin**.
+- **Editable Saved Patterns, Open Area % & Outdated Detection**: Patterns are collected into a single **PG** timeline folder and saved inside `.sc` designs with live **Open %** reporting, automatic **Outdated** detection after upstream resizes, **Suppress**, and single-Undo **Edit** / **Rebuild** / **Delete**.
 
 ![Curved Surfaces, Cut & Raised Showcase](docs/images/curved-surfaces.png)
 
@@ -53,22 +56,24 @@ After installation, a single **Pattern Grid** button appears on the **Model** an
 
 1. Click **Pattern Grid** on the **Model** or **Surface** tab (or **Plugins › Pattern Grid › Pattern Grid**).
 2. Select one or more **Target faces** in the 3D viewport.
-3. Choose **Mode** (**Cut** or **Raised**) and **Cell shape**, then adjust parameters such as **Cell size**, **Web** (wall width between cells), **Depth**, **Edge clip**, and **Margin**.
-4. *(Optional)* Toggle **Advanced** to configure **Grid angle**, **Seamless 360°**, **Projection** (**Conformal wrap** vs. **Straight cut**), **Max cells**, and **Group as PG**.
-5. Inspect the live 3D preview and click **Run**.
+3. Under **Pattern**, choose **Cell shape**, optional **Layout** / **Gradient direction** / **Min size**, **Cell size**, **Web**, and optional **Corner radius**.
+4. Under **Depth & Edge**, choose **Mode** (**Cut**, **Raised**, or **New body**), optional **Invert (keep frame)**, **Depth mode** (**Distance**, **To Next**, or **Through All** for Cut), **Depth**, optional **Taper angle**, **Edge clip**, and **Margin**.
+5. *(Optional)* Expand **Region & Alignment (Optional)** to select sketch **Region profiles**, **Keep-out profiles**, an **Origin anchor**, or an **Align edge**.
+6. *(Optional)* Expand **Advanced** to configure **Projection**, **Grid angle**, **Seamless 360°**, **Seamless across bends**, **Max cells**, and **Group as PG**.
+7. Inspect the live 3D preview and click **Run**.
 
-All sketches and modeling operations generated for the pattern are grouped into a **PG** folder on the timeline, and the pattern settings are automatically stored inside your `.sc` design.
+All sketches and modeling operations generated for the pattern are grouped into one **PG** folder on the timeline, and the pattern settings (including open area % and face fingerprints) are automatically stored inside your `.sc` design.
 
-### Editing, Rebuilding, or Deleting an Existing Pattern
+### Editing, Rebuilding, Suppressing, or Deleting an Existing Pattern
 
 To avoid cluttering your workspace, the management panel stays hidden until you need it.
 
-1. Open **Plugins › Pattern Grid › Pattern Grid Panel** from the menu bar to show the docked **Pattern Grid** panel.
+1. Open **Plugins › Pattern Grid › Manage Patterns** (or click the **Pattern Grid** ribbon group) to show the docked **Pattern Grid** panel, showing each pattern's shape, size, depth, **Open %**, and live **Status** (`OK`, `Outdated`, `Suppressed`, `Partial`, `Missing`, `Error`, `Rolled back`).
 2. Click a saved pattern row to highlight its target face(s) in the 3D viewport, or double-click to edit:
-   - **Edit** *(or double-click a row)*: Opens the **Edit Pattern Grid** dialog pre-filled with the saved parameters and target faces. SolidCraft starts populated edit forms with **Preview** turned off by default — tick **Preview** if you want live 3D preview while adjusting parameters, then click **Update Pattern**. The plugin automatically rolls back to just before the old **PG** group, rebuilds it in place, and restores downstream features as a single Undo step.
+   - **Edit** *(or double-click a row)*: Opens the **Edit Pattern Grid** dialog pre-filled with the saved parameters, target faces, and region/alignment picks. SolidCraft starts populated edit forms with **Preview** turned off by default — tick **Preview** if you want live 3D preview while adjusting parameters, then click **Update Pattern**. The plugin automatically rolls back to just before the old **PG** folder, rebuilds it in place, and restores downstream features as a single Undo step.
    - **Rebuild**: Re-generates the selected pattern in place against updated upstream geometry (for example, after resizing the base body).
-   - **Delete**: Removes the pattern's **PG** timeline group/features and clears its stored entry.
-   - **Refresh**: Manually syncs the status column (`OK`, `Partial`, `Missing`, `Suppressed`, `Error`, `Rolled back`) with the current timeline.
+   - **Suppress**: Toggles suppression of all timeline features belonging to the selected pattern in one Undo step, letting you pause dense patterns while working on other features.
+   - **Delete**: Removes the pattern's timeline folder/features and clears its stored entry.
 
 ---
 

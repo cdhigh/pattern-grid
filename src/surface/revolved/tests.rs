@@ -48,6 +48,7 @@ fn barrel_matches_original_meridian_and_sector_plans() {
         },
     ];
     let edges = [0., 34.].map(|z| ModelEdge {
+        index: 0,
         name: "wall|cap".into(),
         start: [15., 0., z],
         mid: [-15., 0., z],
@@ -61,6 +62,7 @@ fn barrel_matches_original_meridian_and_sector_plans() {
         all_edges: &edges,
         all_faces: &faces,
         pick_point: faces[0].point,
+        stitch: None,
     };
     for (shape, expected) in [
         (
@@ -85,6 +87,7 @@ fn barrel_matches_original_meridian_and_sector_plans() {
         let mut ctx = Context {
             host: &mut host,
             slices: vec![],
+            refs: Default::default(),
         };
         let ops = analyze(&mut ctx, &i, &p).unwrap().unwrap().ops.unwrap();
         assert_eq!(ops.len(), expected.len());

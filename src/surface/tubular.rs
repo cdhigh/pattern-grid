@@ -575,6 +575,7 @@ mod tests {
             ..Default::default()
         });
         let edges = [("start", 0.), ("end", 45.)].map(|(name, z)| ModelEdge {
+            index: 0,
             name: format!("wall|{name}"),
             start: [20., 0., z],
             end: [20., 0., z],
@@ -588,6 +589,7 @@ mod tests {
             edges: &edges,
             all_faces: &caps,
             all_edges: &edges,
+            stitch: None,
         };
         let p =
             Params::parse(r#"{"faces":[{"body":"tube"}],"max_cells":32,"advanced":true}"#).unwrap();
@@ -596,6 +598,7 @@ mod tests {
         let mut ctx = Context {
             host: &mut host,
             slices: vec![],
+            refs: Default::default(),
         };
         let plan = analyze(&mut ctx, &input, &p).unwrap().unwrap();
         let ops = plan.ops.unwrap();

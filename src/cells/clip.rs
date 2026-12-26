@@ -2,6 +2,248 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Exact circular-arc + straight-segment loop representation (`Vec<(vertex, bulge)>`)
+/// for cells that contain true circular arcs, enabling exact DXF arc preservation when clipped.
+fn exact_arc_loop(cell: &CellCandidate) -> Option<Vec<(Vec2, f64)>> {
+    if !cell.arc_outline.is_empty() {
+        return Some(cell.arc_outline.clone());
+    }
+    let r = cell.diameter * 0.5;
+    if !r.is_finite() || r <= 1e-4 {
+        return None;
+    }
+    match cell.kind {
+        CellKind::Circle => Some(vec![
+            ([cell.center[0] - r, cell.center[1]], 1.0),
+            ([cell.center[0] + r, cell.center[1]], 1.0),
+        ]),
+        CellKind::Slot => {
+            let half = cell.slot_half_len;
+            if half <= 1e-4 {
+                return Some(vec![
+                    ([cell.center[0] - r, cell.center[1]], 1.0),
+                    ([cell.center[0] + r, cell.center[1]], 1.0),
+                ]);
+            }
+            let (sin, cos) = radians(cell.angle_deg).sin_cos();
+            let xform = |x: f64, y: f64| add2(cell.center, [x * cos - y * sin, x * sin + y * cos]);
+            Some(vec![
+                (xform(-half, -r), 0.0),
+                (xform(half, -r), 1.0),
+                (xform(half, r), 0.0),
+                (xform(-half, r), 1.0),
+            ])
+        }
+        _ => None,
+    }
+}
+
+/// Recover circle `(center, radius, start_angle, sweep_theta)` for a DXF bulge arc `a -> b`.
+fn bulge_arc_geom(a: Vec2, b: Vec2, bulge: f64) -> Option<(Vec2, f64, f64, f64)> {
+    let d = sub2(b, a);
+    let chord = len2(d);
+    if chord <= 1e-9 || !bulge.is_finite() || bulge.abs() <= 1e-7 {
+        return None;
+    }
+    let theta = 4.0 * bulge.atan();
+    let sin_half = (theta.abs() * 0.5).sin();
+    if sin_half <= 1e-9 {
+        return None;
+    }
+    let r = chord / (2.0 * sin_half);
+    let cot_half = (1.0 - bulge * bulge) / (2.0 * bulge);
+    let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let perp = [-d[1] / chord, d[0] / chord];
+    let offset = 0.5 * chord * cot_half;
+    let center = [mid[0] + perp[0] * offset, mid[1] + perp[1] * offset];
+    let a0 = (a[1] - center[1]).atan2(a[0] - center[0]);
+    Some((center, r, a0, theta))
+}
+
+/// Clip a closed bulge-encoded arc/line loop against the half-plane `dot(p, normal) <= rhs`,
+/// preserving exact circular arcs as DXF bulges. Returns `None` if a non-convex loop would
+/// split into overlapping/disconnected cut bridges.
+fn clip_arc_loop(loop_in: &[(Vec2, f64)], normal: Vec2, rhs: f64) -> Option<Vec<(Vec2, f64)>> {
+    let n = loop_in.len();
+    if n < 2 {
+        return Some(vec![]);
+    }
+    let mut kept: Vec<(Vec2, Vec2, f64)> = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let (a, bulge) = loop_in[i];
+        let (b, _) = loop_in[(i + 1) % n];
+        if dist_sq2(a, b) <= 1e-12 {
+            continue;
+        }
+        if let Some((center, r, a0, theta)) = bulge_arc_geom(a, b, bulge) {
+            let point_at = |u: f64| -> Vec2 {
+                let (s, c) = (a0 + u * theta).sin_cos();
+                [center[0] + r * c, center[1] + r * s]
+            };
+            let s = rhs - dot2(center, normal);
+            let mut params = [0.0_f64; 4];
+            let mut plen = 2usize;
+            params[0] = 0.0;
+            params[1] = 1.0;
+            if s.abs() < r - 1e-9 {
+                let h = (r * r - s * s).max(0.0).sqrt();
+                let t_line = [-normal[1], normal[0]];
+                for sign in [-1.0_f64, 1.0_f64] {
+                    let q = [
+                        center[0] + s * normal[0] + sign * h * t_line[0],
+                        center[1] + s * normal[1] + sign * h * t_line[1],
+                    ];
+                    let ang_q = (q[1] - center[1]).atan2(q[0] - center[0]);
+                    let du = if theta > 0.0 {
+                        (ang_q - a0).rem_euclid(TAU) / theta
+                    } else {
+                        (a0 - ang_q).rem_euclid(TAU) / (-theta)
+                    };
+                    if du > 1e-7 && du < 1.0 - 1e-7 && plen < 4 {
+                        params[plen] = du;
+                        plen += 1;
+                    }
+                }
+            }
+            let slice = &mut params[..plen];
+            slice.sort_by(|x, y| x.total_cmp(y));
+            let mut prev_u = slice[0];
+            for &u1 in &slice[1..] {
+                if u1 - prev_u <= 1e-7 {
+                    continue;
+                }
+                let u_mid = 0.5 * (prev_u + u1);
+                let p_mid = point_at(u_mid);
+                if dot2(p_mid, normal) <= rhs + 1e-7 {
+                    let p0 = if prev_u <= 1e-9 { a } else { point_at(prev_u) };
+                    let p1 = if u1 >= 1.0 - 1e-9 { b } else { point_at(u1) };
+                    if dist_sq2(p0, p1) > 1e-10 {
+                        let sub_theta = (u1 - prev_u) * theta;
+                        let sub_bulge = if sub_theta.abs() > 1e-5 {
+                            (sub_theta * 0.25).tan()
+                        } else {
+                            0.0
+                        };
+                        kept.push((p0, p1, sub_bulge));
+                    }
+                }
+                prev_u = u1;
+            }
+        } else {
+            let da = dot2(a, normal) - rhs;
+            let db = dot2(b, normal) - rhs;
+            let a_in = da <= 1e-9;
+            let b_in = db <= 1e-9;
+            match (a_in, b_in) {
+                (true, true) => kept.push((a, b, 0.0)),
+                (true, false) => {
+                    let t = (da / (da - db)).clamp(0.0, 1.0);
+                    let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    if dist_sq2(a, hit) > 1e-10 {
+                        kept.push((a, hit, 0.0));
+                    }
+                }
+                (false, true) => {
+                    let t = (da / (da - db)).clamp(0.0, 1.0);
+                    let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    if dist_sq2(hit, b) > 1e-10 {
+                        kept.push((hit, b, 0.0));
+                    }
+                }
+                (false, false) => {}
+            }
+        }
+    }
+    if kept.is_empty() {
+        return Some(vec![]);
+    }
+    let m = kept.len();
+    let tangent = [-normal[1], normal[0]];
+    let mut bridges: Vec<(f64, f64)> = Vec::new();
+    for i in 0..m {
+        let p1 = kept[i].1;
+        let next_p0 = kept[(i + 1) % m].0;
+        if dist_sq2(p1, next_p0) > 1e-8 {
+            let u0 = dot2(p1, tangent);
+            let u1 = dot2(next_p0, tangent);
+            bridges.push((u0.min(u1), u0.max(u1)));
+        }
+    }
+    if bridges.len() > 1 {
+        for (i, &(a0, a1)) in bridges.iter().enumerate() {
+            for &(b0, b1) in &bridges[i + 1..] {
+                if a1 > b0 + 1e-6 && b1 > a0 + 1e-6 {
+                    return None;
+                }
+            }
+        }
+    }
+    let mut out: Vec<(Vec2, f64)> = Vec::with_capacity(m + bridges.len());
+    for i in 0..m {
+        let (p0, p1, bulge) = kept[i];
+        let next_p0 = kept[(i + 1) % m].0;
+        out.push((p0, bulge));
+        if dist_sq2(p1, next_p0) > 1e-8 {
+            out.push((p1, 0.0));
+        }
+    }
+    Some(clean_arc_outline(out))
+}
+
+/// Drop zero-length stubs and ensure any closed 2-vertex arc loop is split at an arc midpoint
+/// so emitted DXF `LWPOLYLINE` entities always have >= 3 vertices with exact circular arcs.
+fn clean_arc_outline(mut outline: Vec<(Vec2, f64)>) -> Vec<(Vec2, f64)> {
+    let mut cleaned: Vec<(Vec2, f64)> = Vec::with_capacity(outline.len());
+    let n = outline.len();
+    for i in 0..n {
+        let (a, bulge) = outline[i];
+        let (b, _) = outline[(i + 1) % n];
+        if dist_sq2(a, b) > 1e-10 {
+            cleaned.push((a, bulge));
+        }
+    }
+    outline = cleaned;
+    if outline.len() == 2 {
+        for i in 0..2 {
+            let (a, bulge) = outline[i];
+            let (b, _) = outline[1 - i];
+            if let Some((center, r, a0, theta)) = bulge_arc_geom(a, b, bulge) {
+                let (s, c) = (a0 + 0.5 * theta).sin_cos();
+                let mid = [center[0] + r * c, center[1] + r * s];
+                let half_bulge = (theta * 0.125).tan();
+                let other = outline[1 - i];
+                return if i == 0 {
+                    vec![(a, half_bulge), (mid, half_bulge), other]
+                } else {
+                    vec![other, (a, half_bulge), (mid, half_bulge)]
+                };
+            }
+        }
+    }
+    outline
+}
+
+/// Sample a bulge-encoded arc/line loop into a dense polygon for containment & sliver checks.
+fn sample_arc_outline(outline: &[(Vec2, f64)]) -> Vec<Vec2> {
+    let n = outline.len();
+    let mut pts = Vec::with_capacity(n * 4);
+    for i in 0..n {
+        let (a, bulge) = outline[i];
+        let (b, _) = outline[(i + 1) % n];
+        if let Some((center, r, a0, theta)) = bulge_arc_geom(a, b, bulge) {
+            let segs = ((theta.abs() / (PI / 8.0)).ceil() as usize).clamp(2, 16);
+            for k in 0..segs {
+                let u = k as f64 / segs as f64;
+                let (s, c) = (a0 + u * theta).sin_cos();
+                pts.push([center[0] + r * c, center[1] + r * s]);
+            }
+        } else {
+            pts.push(a);
+        }
+    }
+    pts
+}
+
 fn convex_polygon(cell: &mut CellCandidate) -> Vec<Vec2> {
     if cell.vertices.len() >= 3 {
         return std::mem::take(&mut cell.vertices);
@@ -111,7 +353,7 @@ fn half_planes(
     }
     let snap = spec.clip == CellClip::Snap
         && !spec.is_fibonacci()
-        && !spec.is_radial_gradient()
+        && !spec.is_gradient()
         && !matches!(
             spec.shape,
             CellShape::Voronoi
@@ -337,68 +579,94 @@ pub fn clip_cells_to_boundary(
                 }
             }
         }
-        let mut clipped = convex_polygon(&mut cell);
-        let mut clip_guard =
-            |poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>, normal: Vec2, rhs: f64| {
-                if matches!(spec.shape, CellShape::Seigaiha | CellShape::LeafVein) {
-                    // Collect alternating exit/entry coordinates along the cut line.
-                    // Four crossings stay one simple loop when the two cut segments
-                    // are disjoint (e.g. a bottom-clipped rainbow arch), and split
-                    // into disconnected lobes with a bridge only when they overlap.
-                    let tangent = [-normal[1], normal[0]];
-                    exits.clear();
-                    entries.clear();
-                    let mut first_is_exit = None;
-                    for (a, b) in edges2(poly) {
-                        let da = dot2(a, normal) - rhs;
-                        let db = dot2(b, normal) - rhs;
-                        let a_in = da <= 1e-9;
-                        let b_in = db <= 1e-9;
-                        if a_in != b_in {
-                            let t = da / (da - db);
-                            let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-                            let u = dot2(hit, tangent);
-                            first_is_exit.get_or_insert(a_in);
-                            if a_in {
-                                exits.push(u);
-                            } else {
-                                entries.push(u);
-                            }
+        let mut exact_arcs = exact_arc_loop(&cell);
+        let mut clipped = if exact_arcs.is_some() {
+            Vec::new()
+        } else {
+            convex_polygon(&mut cell)
+        };
+        let mut clip_guard = |poly: &mut Vec<Vec2>,
+                              arcs: &mut Option<Vec<(Vec2, f64)>>,
+                              scratch: &mut Vec<Vec2>,
+                              normal: Vec2,
+                              rhs: f64| {
+            if let Some(loop_arcs) = arcs.as_mut() {
+                let Some(next) = clip_arc_loop(loop_arcs, normal, rhs) else {
+                    return false;
+                };
+                *loop_arcs = next;
+                return !loop_arcs.is_empty();
+            }
+            if matches!(spec.shape, CellShape::Seigaiha | CellShape::LeafVein) {
+                // Collect alternating exit/entry coordinates along the cut line.
+                // Four crossings stay one simple loop when the two cut segments
+                // are disjoint (e.g. a bottom-clipped rainbow arch), and split
+                // into disconnected lobes with a bridge only when they overlap.
+                let tangent = [-normal[1], normal[0]];
+                exits.clear();
+                entries.clear();
+                let mut first_is_exit = None;
+                for (a, b) in edges2(poly) {
+                    let da = dot2(a, normal) - rhs;
+                    let db = dot2(b, normal) - rhs;
+                    let a_in = da <= 1e-9;
+                    let b_in = db <= 1e-9;
+                    if a_in != b_in {
+                        let t = da / (da - db);
+                        let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                        let u = dot2(hit, tangent);
+                        first_is_exit.get_or_insert(a_in);
+                        if a_in {
+                            exits.push(u);
+                        } else {
+                            entries.push(u);
                         }
                     }
-                    if exits.len() > 1 && exits.len() == entries.len() {
-                        let shift = usize::from(first_is_exit == Some(false));
-                        segs.clear();
-                        for i in 0..exits.len() {
-                            let a = exits[i];
-                            let b = entries[(i + shift) % entries.len()];
-                            segs.push((a.min(b), a.max(b)));
-                        }
-                        for (i, &(a0, a1)) in segs.iter().enumerate() {
-                            for &(b0, b1) in &segs[i + 1..] {
-                                if a1 > b0 + 1e-6 && b1 > a0 + 1e-6 {
-                                    return false;
-                                }
+                }
+                if exits.len() > 1 && exits.len() == entries.len() {
+                    let shift = usize::from(first_is_exit == Some(false));
+                    segs.clear();
+                    for i in 0..exits.len() {
+                        let a = exits[i];
+                        let b = entries[(i + shift) % entries.len()];
+                        segs.push((a.min(b), a.max(b)));
+                    }
+                    for (i, &(a0, a1)) in segs.iter().enumerate() {
+                        for &(b0, b1) in &segs[i + 1..] {
+                            if a1 > b0 + 1e-6 && b1 > a0 + 1e-6 {
+                                return false;
                             }
                         }
                     }
                 }
-                clip_in_place(poly, scratch, normal, rhs);
-                !poly.is_empty()
-            };
+            }
+            clip_in_place(poly, scratch, normal, rhs);
+            !poly.is_empty()
+        };
         if !inside {
             for hp in &crossing {
-                if !clip_guard(&mut clipped, &mut scratch, hp.normal, hp.rhs) {
+                if !clip_guard(
+                    &mut clipped,
+                    &mut exact_arcs,
+                    &mut scratch,
+                    hp.normal,
+                    hp.rhs,
+                ) {
                     continue 'cell;
                 }
             }
         }
         if !holes_clear {
             for h in &holes {
-                if !h.overlaps(bounds(&clipped)) {
+                let cur_pts = if let Some(arcs) = &exact_arcs {
+                    sample_arc_outline(arcs)
+                } else {
+                    clipped.clone()
+                };
+                if cur_pts.is_empty() || !h.overlaps(bounds(&cur_pts)) {
                     continue;
                 }
-                let p = centroid(&clipped);
+                let p = centroid(&cur_pts);
                 let (q, mut normal, d2) = h.closest_edge(p);
                 if !point_in_poly2(&h.poly, p) && d2 > 1e-12 {
                     let d = d2.sqrt();
@@ -406,6 +674,7 @@ pub fn clip_cells_to_boundary(
                 }
                 if !clip_guard(
                     &mut clipped,
+                    &mut exact_arcs,
                     &mut scratch,
                     normal.map(|x| -x),
                     -(dot2(q, normal) + margin),
@@ -414,7 +683,10 @@ pub fn clip_cells_to_boundary(
                 }
             }
         }
-        let (c_area_min, c_edge_min, c_r_min) = if spec.is_radial_gradient() {
+        if let Some(arcs) = &exact_arcs {
+            clipped = sample_arc_outline(arcs);
+        }
+        let (c_area_min, c_edge_min, c_r_min) = if spec.is_gradient() {
             let sz = cell.diameter;
             (
                 (PI * (sz * 0.5) * (sz * 0.5) * 0.05).max(0.02),
@@ -441,6 +713,11 @@ pub fn clip_cells_to_boundary(
                 for p in &mut clipped {
                     p[0] += shift;
                 }
+                if let Some(arcs) = exact_arcs.as_mut() {
+                    for (p, _) in arcs.iter_mut() {
+                        p[0] += shift;
+                    }
+                }
             }
         }
         if !convex {
@@ -461,7 +738,11 @@ pub fn clip_cells_to_boundary(
         cell.slot_half_len = 0.;
         cell.outer_radius = radius_sq(&clipped, center).sqrt();
         cell.check_points.clear();
-        cell.arc_outline = if spec.shape == CellShape::LeafVein {
+        cell.arc_outline = if let Some(arcs) =
+            exact_arcs.filter(|a| a.len() >= 3 && a.iter().any(|&(_, b)| b.abs() > 1e-6))
+        {
+            arcs
+        } else if spec.shape == CellShape::LeafVein {
             super::leaf_vein::refit_clipped(&clipped, spec.size, spec.web)
         } else {
             vec![]
@@ -473,4 +754,196 @@ pub fn clip_cells_to_boundary(
         seigaiha::retain_whole_fans(&mut out, seigaiha_expected);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_circle_preserves_exact_dxf_bulge_arcs_and_area() {
+        let r = 5.0;
+        let circle = build_single_cell(
+            [0., 0.],
+            &GridSpec {
+                shape: CellShape::Circle,
+                size: 2. * r,
+                clip: CellClip::Free,
+                ..Default::default()
+            },
+            false,
+        );
+        // Clip circle to left half (x <= 0) inside [-10..0, -10..10] with margin 0.
+        let clipped = clip_cells_to_boundary(
+            vec![circle.clone()],
+            &[[-10., -10.], [0., -10.], [0., 10.], [-10., 10.]],
+            &[],
+            &GridSpec {
+                shape: CellShape::Circle,
+                size: 2. * r,
+                clip: CellClip::Free,
+                ..Default::default()
+            },
+            0.0,
+            false,
+        );
+        assert_eq!(clipped.len(), 1);
+        let semi = &clipped[0];
+        assert!(semi.arc_outline.len() >= 3);
+        assert!(semi.arc_outline.iter().any(|&(_, b)| b.abs() > 1e-4));
+        let expected_semi = 0.5 * PI * r * r;
+        assert!(
+            (cell_area(semi) - expected_semi).abs() < 1e-4,
+            "semi area {} vs {}",
+            cell_area(semi),
+            expected_semi
+        );
+
+        // Clip circle to bottom-left quarter (x <= 0, y <= 0).
+        let quarter = clip_cells_to_boundary(
+            vec![circle],
+            &[[-10., -10.], [0., -10.], [0., 0.], [-10., 0.]],
+            &[],
+            &GridSpec {
+                shape: CellShape::Circle,
+                size: 2. * r,
+                clip: CellClip::Free,
+                ..Default::default()
+            },
+            0.0,
+            false,
+        );
+        assert_eq!(quarter.len(), 1);
+        let q = &quarter[0];
+        assert!(q.arc_outline.iter().any(|&(_, b)| b.abs() > 1e-4));
+        let expected_quarter = 0.25 * PI * r * r;
+        assert!(
+            (cell_area(q) - expected_quarter).abs() < 1e-4,
+            "quarter area {} vs {}",
+            cell_area(q),
+            expected_quarter
+        );
+    }
+
+    #[test]
+    fn clipped_slot_and_concentric_ring_preserve_exact_arcs() {
+        let slot_spec = GridSpec {
+            shape: CellShape::Slot,
+            size: 4.0,
+            slot_ratio: 3.0,
+            clip: CellClip::Free,
+            ..Default::default()
+        };
+        let slot = build_single_cell([0., 0.], &slot_spec, false);
+        // Cut off the right end cap at x = 2.0 (right semicircle is centered at x = 4.0).
+        let clipped = clip_cells_to_boundary(
+            vec![slot],
+            &[[-10., -10.], [2., -10.], [2., 10.], [-10., 10.]],
+            &[],
+            &slot_spec,
+            0.0,
+            false,
+        );
+        assert_eq!(clipped.len(), 1);
+        assert!(
+            clipped[0].arc_outline.iter().any(|&(_, b)| b.abs() > 0.5),
+            "expected preserved left end-cap semicircle bulge"
+        );
+        // Exact area: left semicircle (0.5*pi*2^2) + rectangle from x=-4 to x=2 (6 * 4 = 24).
+        let expected = 0.5 * PI * 4.0 + 24.0;
+        assert!(
+            (cell_area(&clipped[0]) - expected).abs() < 1e-4,
+            "slot area {} vs {}",
+            cell_area(&clipped[0]),
+            expected
+        );
+
+        // Concentric ring arch clipped against a straight edge preserves outer (+bulge) & inner (-bulge).
+        let conc_spec = GridSpec {
+            shape: CellShape::Concentric,
+            spokes: 4,
+            ring_spacing: 6.0,
+            hub_diameter: 4.0,
+            web: 1.5,
+            clip: CellClip::Free,
+            ..Default::default()
+        };
+        let domain = Domain2D {
+            u_min: -15.,
+            u_max: 15.,
+            v_min: -15.,
+            v_max: 15.,
+        };
+        let bands = concentric::generate(domain, &conc_spec, 0.0);
+        let clipped_bands = clip_cells_to_boundary(
+            bands,
+            &[[-15., -15.], [10., -15.], [10., 15.], [-15., 15.]],
+            &[],
+            &conc_spec,
+            0.0,
+            false,
+        );
+        assert!(
+            clipped_bands
+                .iter()
+                .any(|c| c.arc_outline.iter().any(|&(_, b)| b > 0.05)
+                    && c.arc_outline.iter().any(|&(_, b)| b < -0.05)),
+            "expected clipped concentric band to preserve both outer (+) and inner (-) arcs"
+        );
+    }
+
+    #[test]
+    fn clipped_leaf_vein_keeps_straight_seam_edges_without_arc_overshoot() {
+        let spec = GridSpec {
+            shape: CellShape::LeafVein,
+            size: 9.0,
+            web: 1.5,
+            clip: CellClip::Free,
+            ..Default::default()
+        };
+        let domain = Domain2D {
+            u_min: 0.0,
+            u_max: 80.0,
+            v_min: 0.0,
+            v_max: 60.0,
+        };
+        let sheet = [[0.0, 0.0], [80.0, 0.0], [80.0, 60.0], [0.0, 60.0]];
+        let cells = super::super::generate_leaf_vein_bounded(domain, &sheet, &[], &spec, 1.5);
+        let seam_x = 40.0;
+        let clipped = clip_cells_to_boundary(
+            cells,
+            &[[0.0, 0.0], [seam_x, 0.0], [seam_x, 60.0], [0.0, 60.0]],
+            &[],
+            &spec,
+            0.0,
+            false,
+        );
+        let mut saw_seam_edge = false;
+        for c in &clipped {
+            assert!(
+                !c.arc_outline.is_empty(),
+                "expected LeafVein cell to keep exact arc_outline"
+            );
+            let n = c.arc_outline.len();
+            for i in 0..n {
+                let (a, bulge) = c.arc_outline[i];
+                let (b, _) = c.arc_outline[(i + 1) % n];
+                assert!(
+                    a[0] <= seam_x + 1e-4,
+                    "vertex crossed seam x={seam_x}: {a:?}"
+                );
+                if (a[0] - seam_x).abs() < 1e-3 && (b[0] - seam_x).abs() < 1e-3 {
+                    saw_seam_edge = true;
+                    assert!(
+                        bulge.abs() < 1e-6,
+                        "seam-cut edge must stay straight (bulge=0), got {bulge}"
+                    );
+                }
+            }
+        }
+        assert!(
+            saw_seam_edge,
+            "expected at least one LeafVein cell straddling x={seam_x}"
+        );
+    }
 }

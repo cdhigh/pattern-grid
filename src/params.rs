@@ -1,18 +1,42 @@
 use crate::{cells::*, host::*, math::js_round, surface::Plane};
 use serde_json::{Map, Value, json};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PatternMode {
+    #[default]
+    Cut,
+    Raised,
+    NewBody,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DepthExtent {
+    #[default]
+    Distance,
+    ToNext,
+    ThroughAll,
+}
+
 pub struct Params {
     pub faces: Vec<SelectionFace>,
+    pub region_profiles: Vec<Value>,
+    pub keepout_profiles: Vec<Value>,
+    pub anchor: Option<Value>,
+    pub align_edge: Option<Value>,
     pub grid: GridSpec,
     pub shape_name: String,
     pub margin: f64,
+    pub extent: DepthExtent,
     pub depth: f64,
+    pub taper_deg: f64,
     pub max_cells: usize,
     pub max_bands: usize,
+    pub mode: PatternMode,
     pub raised: bool,
+    pub invert: bool,
+    pub unwrap_bends: bool,
     pub straight: bool,
     pub group: bool,
-    advanced: bool,
 }
 impl Params {
     pub fn parse(raw: &str) -> Result<Self> {
@@ -33,11 +57,24 @@ impl Params {
                 v[k].as_str().unwrap_or("")
             }
         };
-        let raised = match choice("mode", "cut") {
-            "cut" => false,
-            "raised" => true,
-            _ => return Err(invalid("mode", "must be \"cut\" or \"raised\"")),
+        let mode = match choice("mode", "cut") {
+            "cut" => PatternMode::Cut,
+            "raised" => PatternMode::Raised,
+            "new_body" => PatternMode::NewBody,
+            _ => {
+                return Err(invalid(
+                    "mode",
+                    "must be \"cut\", \"raised\", or \"new_body\"",
+                ));
+            }
         };
+        let raised = mode != PatternMode::Cut;
+        let invert = match v.get("invert") {
+            Some(Value::Bool(b)) => *b,
+            None | Some(Value::Null) => mode == PatternMode::NewBody,
+            _ => false,
+        };
+        let unwrap_bends = v["unwrap_bends"] == true;
         let shape_name = choice("shape", "polygon");
         let shape = serde_json::from_value(Value::from(shape_name))
             .map_err(|_| invalid("shape", format!("unsupported shape \"{shape_name}\"")))?;
@@ -53,12 +90,28 @@ impl Params {
                 ));
             }
         };
-        if dot_grid == DotGrid::Gradient && shape != CellShape::Circle {
+        if dot_grid == DotGrid::Gradient
+            && !matches!(
+                shape,
+                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
+            )
+        {
             return Err(invalid(
                 "dot_grid",
-                "\"gradient\" layout is only supported for circle shape",
+                "\"gradient\" layout is only supported for polygon, circle, slot, or quatrefoil shapes",
             ));
         }
+        let gradient_dir = match choice("gradient_dir", "radial") {
+            "radial" => GradientDir::Radial,
+            "radial_in" => GradientDir::RadialIn,
+            "linear" => GradientDir::Linear,
+            _ => {
+                return Err(invalid(
+                    "gradient_dir",
+                    "must be \"radial\", \"radial_in\", or \"linear\"",
+                ));
+            }
+        };
         let clip = match choice(
             "clip",
             if shape == CellShape::Seigaiha {
@@ -106,8 +159,32 @@ impl Params {
         let rings = js_round(num("rings", 3., 2., 6.)?) as usize;
         let size = num("size", 6., 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
+        let corner_radius = num("corner_radius", 0., 0., 100.)?;
+        let region_profiles = v
+            .get("region_profiles")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let keepout_profiles = v
+            .get("keepout_profiles")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let anchor = v
+            .get("anchor")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first().cloned());
+        let align_edge = v
+            .get("align_edge")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first().cloned());
         let mut grid = GridSpec::default();
-        if shape == CellShape::Circle && dot_grid == DotGrid::Gradient {
+        if dot_grid == DotGrid::Gradient
+            && matches!(
+                shape,
+                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
+            )
+        {
             grid.min_size = num("min_size", 1.5_f64.min(size), 0.4, 500.)?;
             if grid.min_size > size + 1e-9 {
                 return Err(invalid("min_size", "Min size must not exceed Cell size."));
@@ -128,7 +205,31 @@ impl Params {
                 ));
             }
         }
+        let extent = match choice("extent", "distance") {
+            "distance" => DepthExtent::Distance,
+            "to_next" => DepthExtent::ToNext,
+            "through_all" => DepthExtent::ThroughAll,
+            _ => {
+                return Err(invalid(
+                    "extent",
+                    "must be \"distance\", \"to_next\", or \"through_all\"",
+                ));
+            }
+        };
+        if raised && extent != DepthExtent::Distance {
+            return Err(invalid(
+                "extent",
+                "To Next and Through All are only available in Cut mode.",
+            ));
+        }
         let depth = num("depth", 2.5, 0.05, 500.)?;
+        let taper_deg = num("taper", 0., -45., 45.)?;
+        if !raised && extent == DepthExtent::ToNext && taper_deg.abs() > 1e-9 {
+            return Err(invalid(
+                "taper",
+                "Taper angle is not supported with To Next.",
+            ));
+        }
         let margin = num("margin", 1.5, 0., 200.)?;
         let angle_deg = num("angle", 0., -360., 360.)?;
         let straight = match choice("projection", "conformal") {
@@ -158,8 +259,10 @@ impl Params {
                 size
             },
             web,
+            corner_radius,
             angle_deg,
             dot_grid,
+            gradient_dir,
             sides,
             slot_ratio,
             stripe_end,
@@ -171,24 +274,28 @@ impl Params {
         };
         Ok(Self {
             faces,
+            region_profiles,
+            keepout_profiles,
+            anchor,
+            align_edge,
             grid,
             shape_name: shape_name.into(),
             margin,
+            extent,
             depth,
+            taper_deg,
             max_cells,
             max_bands,
+            mode,
             raised,
+            invert,
+            unwrap_bends,
             straight,
             group: v["group_timeline"] != false,
-            advanced: v["advanced"] == true,
         })
     }
     pub fn multi_cap(&self) -> usize {
-        if self.advanced {
-            self.max_cells
-        } else {
-            self.max_cells.max(600)
-        }
+        self.max_cells
     }
     pub fn spec(&self, plane: &Plane, wrap_width: Option<f64>, center_origin: bool) -> GridSpec {
         // Match JS Math.imul and zero-fill shift for stable Preview/Apply layouts.
@@ -211,14 +318,24 @@ impl Params {
         let mut m = Map::new();
         m.insert(
             "mode".into(),
-            json!(if self.raised { "raised" } else { "cut" }),
+            json!(match self.mode {
+                PatternMode::Cut => "cut",
+                PatternMode::Raised => "raised",
+                PatternMode::NewBody => "new_body",
+            }),
         );
+        m.insert("invert".into(), json!(self.invert));
         m.insert("shape".into(), json!(self.shape_name));
         let dot_grid = match self.grid.dot_grid {
             DotGrid::Hexagonal => "hexagonal",
             DotGrid::Square => "square",
             DotGrid::Fibonacci => "fibonacci",
             DotGrid::Gradient => "gradient",
+        };
+        let gradient_dir = match self.grid.gradient_dir {
+            GradientDir::Radial => "radial",
+            GradientDir::RadialIn => "radial_in",
+            GradientDir::Linear => "linear",
         };
         let clip = match self.grid.clip {
             CellClip::Snap => "snap",
@@ -238,9 +355,6 @@ impl Params {
             CellShape::Circle => {
                 m.insert("dot_grid".into(), json!(dot_grid));
                 m.insert("size".into(), json!(self.grid.size));
-                if self.grid.dot_grid == DotGrid::Gradient {
-                    m.insert("min_size".into(), json!(self.grid.min_size));
-                }
             }
             CellShape::Quatrefoil => {
                 m.insert("dot_grid".into(), json!(dot_grid));
@@ -277,33 +391,45 @@ impl Params {
                 m.insert("size".into(), json!(self.grid.size));
             }
         }
+        if self.grid.is_gradient() {
+            m.insert("gradient_dir".into(), json!(gradient_dir));
+            m.insert("min_size".into(), json!(self.grid.min_size));
+        }
         m.insert("web".into(), json!(self.grid.web));
-        m.insert("depth".into(), json!(self.depth));
+        if self.grid.supports_corner_radius() {
+            m.insert("corner_radius".into(), json!(self.grid.corner_radius));
+        }
+        if !self.raised {
+            let extent = match self.extent {
+                DepthExtent::Distance => "distance",
+                DepthExtent::ToNext => "to_next",
+                DepthExtent::ThroughAll => "through_all",
+            };
+            m.insert("extent".into(), json!(extent));
+        }
+        if self.raised || self.extent == DepthExtent::Distance {
+            m.insert("depth".into(), json!(self.depth));
+        }
+        if self.raised || self.extent != DepthExtent::ToNext {
+            m.insert("taper".into(), json!(self.taper_deg));
+        }
         m.insert("clip".into(), json!(clip));
         m.insert("margin".into(), json!(self.margin));
-        let show_advanced = self.advanced
-            || self.grid.angle_deg.abs() > 1e-9
-            || !self.grid.seamless_wrap
-            || self.straight
-            || self.max_cells != 1000
-            || !self.group;
-        m.insert("advanced".into(), json!(show_advanced));
-        if show_advanced {
-            if self.grid.shape != CellShape::Voronoi {
-                m.insert("angle".into(), json!(self.grid.angle_deg));
-            }
-            m.insert("seamless_wrap".into(), json!(self.grid.seamless_wrap));
-            m.insert(
-                "projection".into(),
-                json!(if self.straight {
-                    "straight"
-                } else {
-                    "conformal"
-                }),
-            );
-            m.insert("max_cells".into(), json!(self.max_cells));
-            m.insert("group_timeline".into(), json!(self.group));
+        m.insert("unwrap_bends".into(), json!(self.unwrap_bends));
+        m.insert(
+            "projection".into(),
+            json!(if self.straight {
+                "straight"
+            } else {
+                "conformal"
+            }),
+        );
+        if self.grid.shape != CellShape::Voronoi {
+            m.insert("angle".into(), json!(self.grid.angle_deg));
         }
+        m.insert("seamless_wrap".into(), json!(self.grid.seamless_wrap));
+        m.insert("max_cells".into(), json!(self.max_cells));
+        m.insert("group_timeline".into(), json!(self.group));
         m
     }
 }

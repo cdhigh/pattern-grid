@@ -82,7 +82,7 @@ foreach ($case in $sphereCases) {
         entry="apply"; design="sphere.sc"
         params=@{
             faces=@(@{body="Body1"; index=0}); shape=$case.shape; depth=$case.depth
-            advanced=$true; projection=$case.projection; max_cells=$case.cells
+            projection=$case.projection; max_cells=$case.cells
         }
         expect=@{reply=@{result=@{ok=$true; total_cells=$case.cells; faces_processed=1}}; model=@{body_count=1}}
     } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "$tests/$($case.name).json" -Encoding utf8

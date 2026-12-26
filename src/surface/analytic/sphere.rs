@@ -168,7 +168,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             },
             p.margin,
         )?;
-        let fast_sphere_cut = spec.shape == CellShape::LeafVein || spec.is_radial_gradient();
+        let fast_sphere_cut = spec.shape == CellShape::LeafVein || spec.is_gradient();
         if spec.shape == CellShape::LeafVein {
             simplify_leaf_vein_for_sphere(&mut cells, spec.size, spec.web);
         }
@@ -246,7 +246,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             } else {
                 0
             };
-            if s.is_radial_gradient() {
+            if s.is_gradient() {
                 // Keep each cube face as a circular rosette inside the inscribed
                 // disk so corners never collide across 45° cube edges or flood the
                 // sphere boolean with hundreds of extra outer-corner holes.
@@ -256,7 +256,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             if full {
                 // Concentric, Stripe, LeafVein, and Gradient already fit inside the patch.
                 // A bounding circle around one sector, stripe, or curved leaf cell can extend past it.
-                if !s.is_radial_gradient()
+                if !s.is_gradient()
                     && !matches!(
                         s.shape,
                         CellShape::Concentric | CellShape::Stripe | CellShape::LeafVein
@@ -288,7 +288,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             if whole_seigaiha {
                 retain_whole_seigaiha_fans(&mut cells, seigaiha_expected);
             }
-            let fast_sphere_cut = s.shape == CellShape::LeafVein || s.is_radial_gradient();
+            let fast_sphere_cut = s.shape == CellShape::LeafVein || s.is_gradient();
             if s.shape == CellShape::LeafVein {
                 simplify_leaf_vein_for_sphere(&mut cells, s.size, s.web);
             }

@@ -1,7 +1,7 @@
 {
   "id": "pattern-grid",
   "name": "Pattern Grid",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "min_host_version": "0.71.0",
   "description": "Creates editable cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi, leaf vein) on flat and curved faces.",
   "capabilities": [
@@ -16,16 +16,29 @@
       "type": "string",
       "title": "Mode",
       "default": "cut",
-      "description": "Cut recesses or through-holes into the surface, or raise cells outward as texture/grip.",
+      "description": "Cut recesses or through-holes, raise cells outward on the body, or extrude a standalone new body.",
+      "x-solidcraft-section": "Depth & Edge",
       "oneOf": [
         { "const": "cut", "title": "Cut (Deboss)" },
-        { "const": "raised", "title": "Raised (Emboss)" }
+        { "const": "raised", "title": "Raised (Emboss)" },
+        { "const": "new_body", "title": "New body (Standalone)" }
+      ]
+    },
+    "invert": {
+      "type": "boolean",
+      "title": "Invert (keep frame)",
+      "description": "Extrude or cut the surrounding web/frame instead of the cells (flat faces). Defaults to on in New body mode so the grille stays one body.",
+      "default": false,
+      "x-solidcraft-defaults": [
+        { "when": { "field": "mode", "eq": "new_body" }, "value": true },
+        { "when": { "not": { "field": "mode", "eq": "new_body" } }, "value": false }
       ]
     },
     "shape": {
       "type": "string",
       "title": "Cell shape",
       "default": "polygon",
+      "x-solidcraft-section": "Pattern",
       "oneOf": [
         { "const": "polygon", "title": "Polygon" },
         { "const": "square", "title": "Square" },
@@ -52,13 +65,26 @@
         { "const": "hexagonal", "title": "Hexagonal" },
         { "const": "square", "title": "Square" },
         { "const": "fibonacci", "title": "Fibonacci" },
-        {
-          "const": "gradient",
-          "title": "Gradient",
-          "x-solidcraft-when": { "field": "shape", "eq": "circle" }
-        }
+        { "const": "gradient", "title": "Gradient" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] }
+    },
+    "gradient_dir": {
+      "type": "string",
+      "title": "Gradient direction",
+      "description": "Direction of size transition: radiating from center, growing toward edge, or linear along Grid angle.",
+      "default": "radial",
+      "oneOf": [
+        { "const": "radial", "title": "Radial (center → edge)" },
+        { "const": "radial_in", "title": "Radial (edge → center)" },
+        { "const": "linear", "title": "Linear (along angle)" }
+      ],
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] },
+          { "field": "dot_grid", "eq": "gradient" }
+        ]
+      }
     },
     "sides": {
       "type": "integer",
@@ -174,14 +200,14 @@
     "min_size": {
       "type": "number",
       "title": "Min size",
-      "description": "Minimum circle diameter at the outer edge of a radial gradient.",
+      "description": "Smallest cell size at the tapered end of a radial or linear gradient.",
       "default": 1.5,
       "minimum": 0.4,
       "maximum": 500,
       "unit": "mm",
       "x-solidcraft-visible-when": {
         "all": [
-          { "field": "shape", "eq": "circle" },
+          { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] },
           { "field": "dot_grid", "eq": "gradient" }
         ]
       }
@@ -195,14 +221,81 @@
       "maximum": 200,
       "unit": "mm"
     },
+    "corner_radius": {
+      "type": "number",
+      "title": "Corner radius",
+      "description": "Rounds sharp polygon corners using exact DXF arcs (0 = sharp).",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 100,
+      "unit": "mm",
+      "x-solidcraft-visible-when": {
+        "any": [
+          {
+            "field": "shape",
+            "in": [
+              "polygon",
+              "square",
+              "diamond",
+              "triangle",
+              "kumiko",
+              "kagome",
+              "ice_ray",
+              "voronoi"
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "stripe" },
+              { "field": "end_style", "eq": "square" }
+            ]
+          }
+        ]
+      }
+    },
+    "extent": {
+      "type": "string",
+      "title": "Depth mode",
+      "default": "distance",
+      "description": "Cut to a fixed depth, stop at the next face of the wall (flat faces), or cut completely through the body.",
+      "oneOf": [
+        { "const": "distance", "title": "Distance" },
+        { "const": "to_next", "title": "To Next" },
+        { "const": "through_all", "title": "Through All" }
+      ],
+      "x-solidcraft-visible-when": { "field": "mode", "eq": "cut" }
+    },
     "depth": {
       "type": "number",
       "title": "Depth",
-      "description": "Cut depth (set slightly larger than wall thickness for through-holes) or raised height.",
+      "description": "Cut depth, raised height, or new body thickness.",
       "default": 2.5,
       "minimum": 0.05,
       "maximum": 500,
-      "unit": "mm"
+      "unit": "mm",
+      "x-solidcraft-visible-when": {
+        "any": [
+          { "field": "mode", "in": ["raised", "new_body"] },
+          { "field": "extent", "eq": "distance" }
+        ]
+      }
+    },
+    "taper": {
+      "type": "number",
+      "title": "Taper angle",
+      "description": "Draft angle of cell walls. Negative values narrow cells along their depth (standard draft); positive values widen them.",
+      "default": 0,
+      "minimum": -45,
+      "maximum": 45,
+      "unit": "deg",
+      "x-solidcraft-visible-when": {
+        "not": {
+          "all": [
+            { "field": "mode", "eq": "cut" },
+            { "field": "extent", "eq": "to_next" }
+          ]
+        }
+      }
     },
     "clip": {
       "type": "string",
@@ -228,11 +321,50 @@
       "maximum": 200,
       "unit": "mm"
     },
-    "advanced": {
+    "unwrap_bends": {
       "type": "boolean",
-      "title": "Advanced",
-      "description": "Show grid angle, 360° wrap, projection mode, cell cap, and timeline grouping.",
+      "title": "Seamless across bends",
+      "description": "Unwrap adjacent flat, chamfered, and filleted faces sharing parallel edges into one continuous pattern with no border seam between them.",
       "default": false
+    },
+    "region_profiles": {
+      "type": "array",
+      "title": "Region profiles",
+      "description": "Optional closed sketch profile(s) restricting the pattern to their area.",
+      "x-solidcraft-section": "Region & Alignment (Optional)",
+      "x-solidcraft-section-open": false,
+      "x-solidcraft-selection": { "version": 1, "accept": ["profile"] }
+    },
+    "keepout_profiles": {
+      "type": "array",
+      "title": "Keep-out profiles",
+      "description": "Optional closed sketch profile(s) to keep solid (e.g. logos, screw bosses, mounting zones).",
+      "x-solidcraft-selection": { "version": 1, "accept": ["profile"] }
+    },
+    "anchor": {
+      "type": "array",
+      "title": "Origin anchor",
+      "description": "Optional vertex or sketch point setting the pattern origin or radial center.",
+      "maxItems": 1,
+      "x-solidcraft-selection": { "version": 1, "accept": ["vertex", "sketch_point"] }
+    },
+    "align_edge": {
+      "type": "array",
+      "title": "Align edge",
+      "description": "Optional edge setting the 0° lattice direction (before Grid angle).",
+      "maxItems": 1,
+      "x-solidcraft-selection": { "version": 1, "accept": ["edge"] }
+    },
+    "projection": {
+      "type": "string",
+      "title": "Projection",
+      "default": "conformal",
+      "x-solidcraft-section": "Advanced",
+      "x-solidcraft-section-open": false,
+      "oneOf": [
+        { "const": "conformal", "title": "Conformal wrap" },
+        { "const": "straight", "title": "Straight cut" }
+      ]
     },
     "angle": {
       "type": "number",
@@ -243,27 +375,22 @@
       "maximum": 360,
       "unit": "deg",
       "x-solidcraft-visible-when": {
-        "all": [
-          { "field": "advanced", "eq": true },
-          {
-            "field": "shape",
-            "in": [
-              "polygon",
-              "square",
-              "diamond",
-              "triangle",
-              "circle",
-              "concentric",
-              "slot",
-              "stripe",
-              "quatrefoil",
-              "seigaiha",
-              "kumiko",
-              "kagome",
-              "ice_ray",
-              "leaf_vein"
-            ]
-          }
+        "field": "shape",
+        "in": [
+          "polygon",
+          "square",
+          "diamond",
+          "triangle",
+          "circle",
+          "concentric",
+          "slot",
+          "stripe",
+          "quatrefoil",
+          "seigaiha",
+          "kumiko",
+          "kagome",
+          "ice_ray",
+          "leaf_vein"
         ]
       }
     },
@@ -271,38 +398,27 @@
       "type": "boolean",
       "title": "Seamless 360°",
       "description": "On full cylinders, gently adjust circumferential spacing so cells meet evenly.",
-      "default": true,
-      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
-    },
-    "projection": {
-      "type": "string",
-      "title": "Projection",
-      "default": "conformal",
-      "oneOf": [
-        { "const": "conformal", "title": "Conformal wrap" },
-        { "const": "straight", "title": "Straight cut" }
-      ],
-      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+      "default": true
     },
     "max_cells": {
       "type": "integer",
       "title": "Max cells",
       "default": 1000,
       "minimum": 1,
-      "maximum": 2000,
-      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+      "maximum": 2000
     },
     "group_timeline": {
       "type": "boolean",
       "title": "Group as PG",
-      "default": true,
-      "x-solidcraft-visible-when": { "field": "advanced", "eq": true }
+      "description": "Collect all sketches and features of this pattern into one PG timeline folder.",
+      "default": true
     }
   },
   "runtime": {
     "module": "pattern-grid.wasm",
     "data_format": 1,
     "commands": [
+      "browser.group",
       "browser.visibility",
       "document.inspect",
       "inspect.classify_points",
@@ -312,6 +428,7 @@
       "select.set",
       "sketch.finish",
       "sketch.insert_dxf",
+      "sketch.inspect",
       "solid.emboss",
       "solid.extrude",
       "solid.pattern.circular",
@@ -320,7 +437,8 @@
       "timeline.delete",
       "timeline.group",
       "timeline.roll_to",
-      "timeline.roll_to_end"
+      "timeline.roll_to_end",
+      "timeline.suppress"
     ],
     "ribbon_groups": [
       {
@@ -339,6 +457,7 @@
           "description": "Applies cut or raised geometric cell patterns to selected flat and curved faces.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "required": ["faces"],
           "properties": {
             "faces": {
@@ -348,9 +467,9 @@
               "minItems": 1,
               "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
             },
-            "mode": { "$ref": "#/$defs/mode" },
             "shape": { "$ref": "#/$defs/shape" },
             "dot_grid": { "$ref": "#/$defs/dot_grid" },
+            "gradient_dir": { "$ref": "#/$defs/gradient_dir" },
             "sides": { "$ref": "#/$defs/sides" },
             "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
             "end_style": { "$ref": "#/$defs/end_style" },
@@ -363,13 +482,22 @@
             "size": { "$ref": "#/$defs/size" },
             "min_size": { "$ref": "#/$defs/min_size" },
             "web": { "$ref": "#/$defs/web" },
+            "corner_radius": { "$ref": "#/$defs/corner_radius" },
+            "mode": { "$ref": "#/$defs/mode" },
+            "invert": { "$ref": "#/$defs/invert" },
+            "extent": { "$ref": "#/$defs/extent" },
             "depth": { "$ref": "#/$defs/depth" },
+            "taper": { "$ref": "#/$defs/taper" },
             "clip": { "$ref": "#/$defs/clip" },
             "margin": { "$ref": "#/$defs/margin" },
-            "advanced": { "$ref": "#/$defs/advanced" },
+            "region_profiles": { "$ref": "#/$defs/region_profiles" },
+            "keepout_profiles": { "$ref": "#/$defs/keepout_profiles" },
+            "anchor": { "$ref": "#/$defs/anchor" },
+            "align_edge": { "$ref": "#/$defs/align_edge" },
+            "projection": { "$ref": "#/$defs/projection" },
             "angle": { "$ref": "#/$defs/angle" },
             "seamless_wrap": { "$ref": "#/$defs/seamless_wrap" },
-            "projection": { "$ref": "#/$defs/projection" },
+            "unwrap_bends": { "$ref": "#/$defs/unwrap_bends" },
             "max_cells": { "$ref": "#/$defs/max_cells" },
             "group_timeline": { "$ref": "#/$defs/group_timeline" }
           }
@@ -381,7 +509,7 @@
         "input_schema": {
           "type": "object",
           "title": "Manage Patterns",
-          "description": "Open the Pattern Grid panel to view, edit, rebuild, or delete saved patterns in this design.",
+          "description": "Open the Pattern Grid panel to view, edit, rebuild, suppress, or delete saved patterns in this design.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-dialog": false,
           "properties": {}
@@ -397,6 +525,7 @@
           "description": "Updates an existing Pattern Grid in place on the timeline. Enable Preview to inspect changes before updating.",
           "x-solidcraft-icon": "icons/pattern-grid.svg",
           "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "x-solidcraft-submit-label": "Update Pattern",
           "additionalProperties": true,
           "properties": {
@@ -406,9 +535,9 @@
               "description": "Pre-selected from the saved pattern. Keep as-is, modify the selection, or leave empty to reuse the original target faces.",
               "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
             },
-            "mode": { "$ref": "#/$defs/mode" },
             "shape": { "$ref": "#/$defs/shape" },
             "dot_grid": { "$ref": "#/$defs/dot_grid" },
+            "gradient_dir": { "$ref": "#/$defs/gradient_dir" },
             "sides": { "$ref": "#/$defs/sides" },
             "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
             "end_style": { "$ref": "#/$defs/end_style" },
@@ -421,13 +550,22 @@
             "size": { "$ref": "#/$defs/size" },
             "min_size": { "$ref": "#/$defs/min_size" },
             "web": { "$ref": "#/$defs/web" },
+            "corner_radius": { "$ref": "#/$defs/corner_radius" },
+            "mode": { "$ref": "#/$defs/mode" },
+            "invert": { "$ref": "#/$defs/invert" },
+            "extent": { "$ref": "#/$defs/extent" },
             "depth": { "$ref": "#/$defs/depth" },
+            "taper": { "$ref": "#/$defs/taper" },
             "clip": { "$ref": "#/$defs/clip" },
             "margin": { "$ref": "#/$defs/margin" },
-            "advanced": { "$ref": "#/$defs/advanced" },
+            "region_profiles": { "$ref": "#/$defs/region_profiles" },
+            "keepout_profiles": { "$ref": "#/$defs/keepout_profiles" },
+            "anchor": { "$ref": "#/$defs/anchor" },
+            "align_edge": { "$ref": "#/$defs/align_edge" },
+            "projection": { "$ref": "#/$defs/projection" },
             "angle": { "$ref": "#/$defs/angle" },
             "seamless_wrap": { "$ref": "#/$defs/seamless_wrap" },
-            "projection": { "$ref": "#/$defs/projection" },
+            "unwrap_bends": { "$ref": "#/$defs/unwrap_bends" },
             "max_cells": { "$ref": "#/$defs/max_cells" },
             "group_timeline": { "$ref": "#/$defs/group_timeline" }
           }
@@ -457,6 +595,17 @@
       },
       {
         "name": "rebuild",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "row": { "type": "string" }
+          }
+        }
+      },
+      {
+        "name": "suppress",
         "effect": "edit",
         "input_schema": {
           "type": "object",
@@ -521,6 +670,7 @@
                   "toolbar": [
                     { "label": "Edit", "icon": null, "entry": "edit" },
                     { "label": "Rebuild", "icon": null, "entry": "rebuild" },
+                    { "label": "Suppress", "icon": null, "entry": "suppress" },
                     { "label": "Delete", "icon": null, "entry": "remove" },
                     { "label": "Close", "icon": null, "entry": "close" }
                   ]
@@ -534,8 +684,9 @@
                     "columns": [
                       { "key": "name", "label": "Pattern", "unit": null },
                       { "key": "shape", "label": "Shape", "unit": null },
-                      { "key": "size", "label": "Size", "unit": "length" },
-                      { "key": "depth", "label": "Depth", "unit": "length" },
+                      { "key": "size", "label": "Size", "unit": null },
+                      { "key": "depth", "label": "Depth", "unit": null },
+                      { "key": "open_area", "label": "Open %", "unit": null },
                       { "key": "status", "label": "Status", "unit": null }
                     ],
                     "select": "single",

@@ -48,15 +48,15 @@
     "cells": 18
   },
   "circle": {
-    "volume": 3683.8116924766314,
-    "faces": 82,
-    "edges": 174,
+    "volume": 3681.012816400907,
+    "faces": 54,
+    "edges": 90,
     "cells": 22
   },
   "slot": {
-    "volume": 3666.653074477925,
-    "faces": 106,
-    "edges": 276,
+    "volume": 3660.4866980183756,
+    "faces": 66,
+    "edges": 156,
     "cells": 12
   },
   "ice_ray": {

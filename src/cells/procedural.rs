@@ -14,6 +14,7 @@ pub(super) fn voronoi(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     let pitch = spec.size + spec.web;
     let jitter = 0.42 * pitch * spec.irregularity.clamp(0., 1.);
     let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    let anchor = spec.anchor_uv.unwrap_or([0., 0.]);
     let (u_lo, u_hi, px, col_range) = if let Some(w) = wrap {
         let cols = (w / pitch).round().max(4.) as i32;
         (-w / 2., w / 2., w / cols as f64, 0..=cols - 1)
@@ -25,7 +26,8 @@ pub(super) fn voronoi(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
             lo,
             hi,
             pitch,
-            ((lo - pad) / pitch).floor() as i32..=((hi + pad) / pitch).ceil() as i32,
+            ((lo - anchor[0] - pad) / pitch).floor() as i32
+                ..=((hi - anchor[0] + pad) / pitch).ceil() as i32,
         )
     };
     let py = px * (3_f64.sqrt() / 2.);
@@ -35,22 +37,22 @@ pub(super) fn voronoi(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         return vec![];
     }
 
-    let row_min = ((v_lo - px * 2.2) / py).floor() as i32;
-    let row_max = ((v_hi + px * 2.2) / py).ceil() as i32;
+    let row_min = ((v_lo - anchor[1] - px * 2.2) / py).floor() as i32;
+    let row_max = ((v_hi - anchor[1] + px * 2.2) / py).ceil() as i32;
     let mut sites = Vec::new();
     let mut primary = Vec::new();
     for row in row_min..=row_max {
         let shift = (row & 1) as f64 * (px * 0.5);
         for col in col_range.clone() {
             let base = if wrap.is_some() {
-                u_lo + (col as f64 + 0.5) * px + shift
+                u_lo + (col as f64 + 0.5) * px + shift + anchor[0].rem_euclid(px)
             } else {
-                col as f64 * px + shift
+                anchor[0] + col as f64 * px + shift
             };
             let (s, c) = (random() * TAU).sin_cos();
             let d = random().sqrt() * jitter;
             let mut x = base + c * d;
-            let y = row as f64 * py + s * d;
+            let y = anchor[1] + row as f64 * py + s * d;
             if let Some(w) = wrap {
                 while x < u_lo {
                     x += w;
@@ -162,14 +164,22 @@ pub(super) fn ice_ray(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     } else {
         radians(spec.angle_deg)
     };
-    let center = [
+    let center = if let Some(anchor) = spec.anchor_uv {
         if wrap.is_some() {
-            0.
+            [0., anchor[1]]
         } else {
-            (domain.u_min + domain.u_max) * 0.5
-        },
-        (domain.v_min + domain.v_max) * 0.5,
-    ];
+            anchor
+        }
+    } else {
+        [
+            if wrap.is_some() {
+                0.
+            } else {
+                (domain.u_min + domain.u_max) * 0.5
+            },
+            (domain.v_min + domain.v_max) * 0.5,
+        ]
+    };
     let Domain2D {
         u_min,
         u_max,

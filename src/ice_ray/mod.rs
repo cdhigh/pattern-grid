@@ -195,13 +195,22 @@ pub fn build_ice_ray_network(p: IceRayParams, rand: &mut dyn FnMut() -> f64) -> 
             wrap_w: w,
             ..p
         };
-        if let Some(mut net) = solve(tile, h, shift, rand) {
-            if (net.violations > 4 || net.unions > 1)
-                && let Some(alt) = solve(tile, h, shift, rand)
-                && alt.score() < net.score()
-            {
-                net = alt;
+        let mut best: Option<IceRayNetwork> = None;
+        for attempt in 0..6 {
+            if let Some(net) = solve(tile, h, shift, rand) {
+                let better = best
+                    .as_ref()
+                    .is_none_or(|b| (net.invalid, net.score()) < (b.invalid, b.score()));
+                if better {
+                    best = Some(net);
+                }
+                let cur = best.as_ref().unwrap();
+                if cur.invalid == 0 && (cur.violations <= 4 && cur.unions <= 1 || attempt >= 1) {
+                    break;
+                }
             }
+        }
+        if let Some(mut net) = best {
             let phase = [rand() * w, rand() * h];
             net.cells = repeat_tile(&net.cells, p, [w, h], shift, phase, k);
             return net;
@@ -335,7 +344,7 @@ mod tests {
             (30., 20., false, 0.7, 8, 522.6931662397247),
             (50., 50., false, 0.3, 36, 1230.1523804197645),
             (100., 50., true, 0.9, 72, 4037.7434963691385),
-            (150., 120., false, 0.7, 321, -1927.9090544253677),
+            (150., 120., false, 0.7, 320, 2051.385661915847),
             (200., 200., true, 0.5, 624, 900.4371708242238),
         ] {
             let cells = generate(width, height, wrap, irr);

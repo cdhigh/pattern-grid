@@ -5,11 +5,30 @@ const MIN_OPENING: f64 = 0.2;
 const MAX_CANDIDATES: usize = 4096;
 
 pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
-    let center = [
+    let center = spec.anchor_uv.unwrap_or([
         (domain.u_min + domain.u_max) * 0.5,
         (domain.v_min + domain.v_max) * 0.5,
-    ];
-    let radius = ((domain.u_max - domain.u_min).min(domain.v_max - domain.v_min) * 0.5) - margin;
+    ]);
+    let radius = if spec.anchor_uv.is_some() {
+        let du = (domain.u_max - center[0])
+            .abs()
+            .max((center[0] - domain.u_min).abs());
+        let dv = (domain.v_max - center[1])
+            .abs()
+            .max((center[1] - domain.v_min).abs());
+        if spec.clip == CellClip::Whole {
+            ((domain.u_max - center[0])
+                .min(center[0] - domain.u_min)
+                .min(domain.v_max - center[1])
+                .min(center[1] - domain.v_min))
+            .max(0.)
+                - margin
+        } else {
+            du.hypot(dv)
+        }
+    } else {
+        ((domain.u_max - domain.u_min).min(domain.v_max - domain.v_min) * 0.5) - margin
+    };
     let half_web = spec.web * 0.5;
     let step = TAU / spec.spokes as f64;
     // The parallel sides of adjacent spokes meet at this radius. Inside it

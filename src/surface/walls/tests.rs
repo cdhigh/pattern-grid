@@ -47,6 +47,7 @@ fn dome_height_bands_match_original_cut_and_raised() {
             let start = corners[i];
             let end = corners[(i + 1) % 4];
             ModelEdge {
+                index: i,
                 start,
                 end,
                 mid: scale3(add3(start, end), 0.5),
@@ -62,6 +63,7 @@ fn dome_height_bands_match_original_cut_and_raised() {
         edges: &edges,
         all_faces: std::slice::from_ref(&face),
         all_edges: &edges,
+        stitch: None,
     };
     let mut p = params();
     for raised in [false, true] {
@@ -70,6 +72,7 @@ fn dome_height_bands_match_original_cut_and_raised() {
         let mut ctx = Context {
             host: &mut host,
             slices: vec![],
+            refs: Default::default(),
         };
         assert!(
             super::super::revolution_axis::detect(&mut ctx, &input)
@@ -104,6 +107,7 @@ fn sweep_matches_original_and_reuses_slice() {
     let mut ctx = Context {
         host: &mut host,
         slices: vec![],
+        refs: Default::default(),
     };
     let face = ModelFace {
         name: "F".into(),
@@ -119,6 +123,7 @@ fn sweep_matches_original_and_reuses_slice() {
         ..Default::default()
     };
     let edges = [0., 30.].map(|z| ModelEdge {
+        index: 0,
         name: "F|cap".into(),
         start: [12., 0., z],
         mid: [-12., 0., z],
@@ -132,6 +137,7 @@ fn sweep_matches_original_and_reuses_slice() {
         edges: &edges,
         all_faces: &[face.clone(), cap],
         all_edges: &edges,
+        stitch: None,
     };
     let axis = super::super::revolution_axis::detect(&mut ctx, &input)
         .unwrap()

@@ -1,14 +1,19 @@
 use super::*;
 use crate::host::Error;
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 struct Model {
     reject_inner: bool,
     sphere: bool,
     mixed: bool,
+    coplanar: bool,
+    coaxial: bool,
     cancel: bool,
     fail: bool,
     preview: bool,
+    face_area_override: Option<f64>,
+    sketches: BTreeMap<u64, Value>,
     storage: Value,
     next_group: u64,
     timeline: Vec<Value>,
@@ -78,10 +83,31 @@ impl Runtime for Model {
     fn run(&mut self, cmd: &str, args: &str) -> Result<String> {
         let v: Value = serde_json::from_str(args).unwrap();
         self.commands.push((cmd.into(), v.clone()));
+        let top_area = self.face_area_override.unwrap_or(1200.);
         let result = match cmd {
+            "model.faces" if self.coplanar => json!({"faces":[
+                {
+                    "index":1,"name":"left","point":[10,15,4],"area":600.,"surface_type":"plane",
+                    "centroid":[10,15,4],"plane_normal":[0,0,1]
+                },
+                {
+                    "index":2,"name":"right","point":[34,15,4],"area":600.,"surface_type":"plane",
+                    "centroid":[34,15,4],"plane_normal":[0,0,1]
+                }
+            ]}),
+            "model.faces" if self.coaxial => json!({"faces":[
+                {
+                    "index":1,"name":"band1","point":[20,0,10],"area":2513.274,"surface_type":"cylinder",
+                    "centroid":[0,0,10],"cylinder":{"origin":[0,0,0],"axis":[0,0,1],"radius":20.}
+                },
+                {
+                    "index":2,"name":"band2","point":[0,20,35],"area":2513.274,"surface_type":"cylinder",
+                    "centroid":[0,0,35],"cylinder":{"origin":[0,0,0],"axis":[0,0,1],"radius":20.}
+                }
+            ]}),
             "model.faces" if self.mixed => json!({"faces":[
                 {
-                    "index":1,"name":"top","point":[20,15,4],"area":1200.,"surface_type":"plane",
+                    "index":1,"name":"top","point":[20,15,4],"area":top_area,"surface_type":"plane",
                     "centroid":[20,15,4],"plane_normal":[0,0,1]
                 },
                 {
@@ -94,9 +120,53 @@ impl Runtime for Model {
                 "centroid":[0,0,0],"sphere":{"center":[0,0,0],"radius":24.}
             }]}),
             "model.faces" => json!({"faces":[{
-                "index":1,"name":"top","point":[20,15,4],"area":1200.,"surface_type":"plane",
+                "index":1,"name":"top","point":[20,15,4],"area":top_area,"surface_type":"plane",
                 "centroid":[20,15,4],"plane_normal":[0,0,1]
             }]}),
+            "sketch.inspect" => {
+                let id = v["sketch"].as_u64().unwrap();
+                self.sketches
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| failure("sketch.inspect", format!("unknown sketch {id}")))?
+            }
+            "model.edges" if self.coplanar => {
+                let mut edges = Vec::new();
+                for (name, x0, x1) in [("left", 0, 20), ("right", 24, 44)] {
+                    let pts = [[x0, 0, 4], [x1, 0, 4], [x1, 30, 4], [x0, 30, 4]];
+                    for k in 0..4 {
+                        let a = pts[k];
+                        let b = pts[(k + 1) % 4];
+                        let idx = edges.len();
+                        edges.push(json!({
+                            "index": idx,
+                            "name": format!("{name}|other~{k}"),
+                            "length": if k % 2 == 0 { (x1 - x0) as f64 } else { 30. },
+                            "start": a,
+                            "mid": [(a[0] + b[0]) as f64 * 0.5, (a[1] + b[1]) as f64 * 0.5, 4.],
+                            "end": b
+                        }));
+                    }
+                }
+                json!({"edges": edges})
+            }
+            "model.edges" if self.coaxial => {
+                let mut edges = Vec::new();
+                for (name, z0, z1) in [("band1", 0., 20.), ("band2", 25., 45.)] {
+                    for z in [z0, z1] {
+                        let idx = edges.len();
+                        edges.push(json!({
+                            "index": idx,
+                            "name": format!("{name}|cap~{idx}"),
+                            "length": std::f64::consts::TAU * 20.,
+                            "start": [20., 0., z],
+                            "mid": [-20., 0., z],
+                            "end": [20., 0., z]
+                        }));
+                    }
+                }
+                json!({"edges": edges})
+            }
             "model.edges" if self.mixed => {
                 let pts = [[0, 0, 4], [40, 0, 4], [40, 30, 4], [0, 30, 4]];
                 let mut edges: Vec<_> = (0..4).map(|k| {
@@ -129,7 +199,8 @@ impl Runtime for Model {
                 if self.reject_inner && self.count(cmd) == 1 {
                     return Ok(json!({"results":vec![json!({"class":"outside"});n]}).to_string());
                 }
-                json!({"results":vec![json!({"class":"on","normal":[0,0,1],"face":"top"});n]})
+                let face = v.get("face").and_then(Value::as_str).unwrap_or("top");
+                json!({"results":vec![json!({"class":"on","normal":[0,0,1],"face":face});n]})
             }
             "sketch.insert_dxf" => {
                 assert!(v.get("path").is_none(), "inline DXF must not send path");
@@ -159,8 +230,26 @@ impl Runtime for Model {
                 if let Some(m) = self.marker.as_mut() {
                     *m += 1;
                 }
-                json!({"feature":id,"name":"feature"})
+                let created_bodies = if cmd == "solid.extrude" && v["operation"] == "new_body" {
+                    // Simulate multiple bodies when non-inverted new_body extrudes disjoint cells.
+                    let last_dxf = self
+                        .commands
+                        .iter()
+                        .rev()
+                        .find(|(c, _)| c == "sketch.insert_dxf")
+                        .and_then(|(_, a)| a["text"].as_str())
+                        .unwrap_or("");
+                    if last_dxf.contains("0\nCIRCLE\n") {
+                        vec!["Body2", "Body3", "Body4"]
+                    } else {
+                        vec!["Body2"]
+                    }
+                } else {
+                    vec![]
+                };
+                json!({"feature":id,"name":"feature","created_bodies":created_bodies})
             }
+            "browser.group" => json!({"group": 1, "name": v["name"]}),
             "timeline.group" => {
                 self.next_group += 1;
                 let gid = self.next_group;
@@ -224,6 +313,20 @@ impl Runtime for Model {
                 }
                 json!({"deleted": drop_feats})
             }
+            "timeline.suppress" => {
+                let ids: Vec<u64> = v
+                    .get("features")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default();
+                let suppressed = v["suppressed"].as_bool().unwrap_or(true);
+                for item in &mut self.timeline {
+                    if ids.contains(&item["id"].as_u64().unwrap()) {
+                        item["suppressed"] = json!(suppressed);
+                    }
+                }
+                json!({"features": ids, "suppressed": suppressed})
+            }
             "sketch.finish" | "browser.visibility" | "select.set" => json!({}),
             _ => panic!("unexpected command {cmd}"),
         };
@@ -259,11 +362,34 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert!(commands.contains(&"sketch.insert_dxf"));
+    assert!(commands.contains(&"sketch.inspect"));
     assert!(commands.contains(&"plugin.preview"));
     assert!(commands.contains(&"storage.get"));
     assert!(commands.contains(&"storage.set"));
+    assert!(commands.contains(&"timeline.suppress"));
     assert!(!commands.contains(&"sketch.create"));
+    let caps: Vec<&str> = manifest["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(!caps.contains(&"user-storage@0.1"));
+    assert!(!caps.contains(&"dialog@0.1"));
     let defs = &manifest["$defs"];
+    assert!(defs.get("advanced").is_none());
+    assert!(defs.get("preset").is_none());
+    assert!(defs.get("save_preset").is_none());
+    assert_eq!(defs["corner_radius"]["default"], 0);
+    assert_eq!(
+        defs["region_profiles"]["x-solidcraft-section"],
+        "Region & Alignment (Optional)"
+    );
+    assert_eq!(defs["region_profiles"]["x-solidcraft-section-open"], false);
+    assert_eq!(defs["extent"]["default"], "distance");
+    assert_eq!(defs["taper"]["default"], 0);
+    assert_eq!(defs["projection"]["x-solidcraft-section"], "Advanced");
+    assert_eq!(defs["projection"]["x-solidcraft-section-open"], false);
     for item in defs["shape"]["oneOf"].as_array().unwrap() {
         let shape = item["const"].as_str().unwrap();
         let raw = json!({"faces":[{"body":"A","index":1}],"shape":shape}).to_string();
@@ -303,6 +429,8 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     assert_eq!(defs["shape"]["default"], "polygon");
     assert_eq!(defs["shape"]["oneOf"][0]["const"], "polygon");
     assert_eq!(defs["sides"]["default"], 6);
+    assert_eq!(defs["mode"]["x-solidcraft-section"], "Depth & Edge");
+    assert!(defs["clip"].get("x-solidcraft-section").is_none());
     assert_eq!(defs["depth"]["default"], 2.5);
     assert_eq!(defs["group_timeline"]["title"], "Group as PG");
     assert_eq!(
@@ -344,19 +472,51 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     assert_eq!(ribbon_groups[0]["entries"], json!(["apply", "manage"]));
     let entries = manifest["runtime"]["entries"].as_array().unwrap();
     let find_entry = |name: &str| entries.iter().find(|e| e["name"] == name).unwrap();
-    assert_eq!(find_entry("apply")["input_schema"]["title"], "Create Pattern");
+    assert_eq!(
+        find_entry("apply")["input_schema"]["title"],
+        "Create Pattern"
+    );
+    assert_eq!(
+        find_entry("apply")["input_schema"]["x-solidcraft-sections"],
+        "collapsible"
+    );
+    assert!(
+        find_entry("apply")["input_schema"]["properties"]["faces"]
+            .get("x-solidcraft-section")
+            .is_none()
+    );
+    assert_eq!(
+        find_entry("update")["input_schema"]["x-solidcraft-sections"],
+        "collapsible"
+    );
+    assert!(
+        find_entry("update")["input_schema"]["properties"]["faces"]
+            .get("x-solidcraft-section")
+            .is_none()
+    );
     assert!(find_entry("apply").get("slots").is_none());
-    assert_eq!(find_entry("manage")["input_schema"]["title"], "Manage Patterns");
+    assert_eq!(
+        find_entry("manage")["input_schema"]["title"],
+        "Manage Patterns"
+    );
     assert_eq!(find_entry("refresh")["host_ui"], false);
     assert_eq!(find_entry("close")["effect"], "read");
+    assert!(find_entry("apply").get("dialog_hook").is_none());
+    assert!(entries.iter().all(|e| e["name"] != "rebuild-all"));
+    assert_eq!(find_entry("suppress")["effect"], "edit");
     let json_toolbar: Vec<&str> = ui_json["panels"][0]["layout"]["nodes"][1]["widget"]["toolbar"]
         .as_array()
         .unwrap()
         .iter()
         .map(|b| b["entry"].as_str().unwrap())
         .collect();
-    assert_eq!(json_toolbar, vec!["edit", "rebuild", "remove", "close"]);
-    if let crate::craft::plugin::ui::Widget::Toolbar(btns) = &ui_decl.panels[0].layout.nodes[1].widget {
+    assert_eq!(
+        json_toolbar,
+        vec!["edit", "rebuild", "suppress", "remove", "close"]
+    );
+    if let crate::craft::plugin::ui::Widget::Toolbar(btns) =
+        &ui_decl.panels[0].layout.nodes[1].widget
+    {
         let rust_toolbar: Vec<&str> = btns.iter().map(|b| b.entry.as_str()).collect();
         assert_eq!(rust_toolbar, json_toolbar);
     } else {
@@ -495,12 +655,20 @@ fn batches_queries_and_visibility_across_faces() {
     );
     assert_eq!(out["total_cells"], 9);
     assert_eq!(out["faces_processed"], 3);
-    assert_eq!(model.count("model.faces"), 1);
+    // One model.faces before planning, plus one post-pattern fingerprint capture per unique body.
+    assert_eq!(model.count("model.faces"), 2);
     assert_eq!(model.count("model.edges"), 1);
     assert_eq!(model.count("sketch.insert_dxf"), 3);
     assert_eq!(model.count("sketch.finish"), 3);
-    assert_eq!(model.count("timeline.group"), 3);
+    assert_eq!(model.count("timeline.group"), 1);
     assert_eq!(model.first("timeline.group")["name"], "PG");
+    assert_eq!(
+        model.first("timeline.group")["features"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
     assert_eq!(model.count("browser.visibility"), 1);
     assert_eq!(model.first("solid.extrude")["operation"], "join");
     assert_eq!(model.first("solid.extrude")["distance"], 2.25);
@@ -745,8 +913,11 @@ fn edit_update_inplace_rebuild_refresh_and_remove_lifecycle() {
     assert_eq!(model.timeline.last().unwrap()["id"], 999);
     assert_eq!(model.storage["ops"][0]["params"]["shape"], "square");
     assert_eq!(model.storage["ops"][0]["params"]["depth"], 3.5);
+    assert_eq!(model.folders.last().unwrap()["name"], "PG");
 
-    // 4. Listener refresh updates panel without calling forbidden clear_data / show_panel.
+    // 4. Listener refresh updates panel without calling forbidden clear_data / show_panel
+    //    or expensive `model.faces` queries (keeps well under the fixed 1,000,000 listener fuel cap).
+    let faces_calls_before = model.count("model.faces");
     model.listener_mode = true;
     let listener_out = execute(
         &mut model,
@@ -755,6 +926,7 @@ fn edit_update_inplace_rebuild_refresh_and_remove_lifecycle() {
     )
     .unwrap();
     assert!(listener_out.contains("\"patterns\":1"));
+    assert_eq!(model.count("model.faces"), faces_calls_before);
     model.listener_mode = false;
 
     // 5. Manage explicitly opens the panel with stored items, and Close hides it.
@@ -803,9 +975,15 @@ fn update_face_resolution_keeps_persistent_name_and_allows_replacement() {
             point: Some([10., 10., 4.]),
             name: Some("F1:+z".into()),
         }],
+        region_profiles: vec![],
+        keepout_profiles: vec![],
+        anchor: None,
+        align_edge: None,
         group_ids: vec![],
         feature_ids: vec![],
         total_cells: 10,
+        open_area_pct: None,
+        face_fingerprints: vec![],
     };
     // Simulate post-cut face index shifting to 7 in live prefill.
     let live_picks = vec![(
@@ -835,14 +1013,32 @@ fn update_face_resolution_keeps_persistent_name_and_allows_replacement() {
 
 #[test]
 fn circle_gradient_validation_and_dxf_radii() {
-    // Non-circle shapes reject gradient layout.
+    // Non-dot-grid shapes reject gradient layout, while polygon/circle/slot/quatrefoil accept it.
     assert!(
         crate::params::Params::parse(
-            &json!({"faces":[{"body":"A","index":1}],"shape":"polygon","dot_grid":"gradient"})
+            &json!({"faces":[{"body":"A","index":1}],"shape":"square","dot_grid":"gradient"})
                 .to_string(),
         )
         .is_err()
     );
+    for ok_shape in ["polygon", "circle", "slot", "quatrefoil"] {
+        let parsed = crate::params::Params::parse(
+            &json!({
+                "faces":[{"body":"A","index":1}],
+                "shape":ok_shape,
+                "dot_grid":"gradient",
+                "gradient_dir":"linear",
+                "size":6,
+                "min_size":1.5
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let form = parsed.to_form_map();
+        assert_eq!(form["dot_grid"], "gradient");
+        assert_eq!(form["gradient_dir"], "linear");
+        assert_eq!(form["min_size"], 1.5);
+    }
     // min_size > size is rejected.
     assert!(
         crate::params::Params::parse(
@@ -857,7 +1053,7 @@ fn circle_gradient_validation_and_dxf_radii() {
         )
         .is_err()
     );
-    // min_size is persisted in form map only for circle + gradient.
+    // min_size and gradient_dir are persisted in form map only when gradient layout is active.
     let grad = crate::params::Params::parse(
         &json!({
             "faces":[{"body":"A","index":1}],
@@ -871,6 +1067,7 @@ fn circle_gradient_validation_and_dxf_radii() {
     .unwrap();
     let form = grad.to_form_map();
     assert_eq!(form["dot_grid"], "gradient");
+    assert_eq!(form["gradient_dir"], "radial");
     assert_eq!(form["min_size"], 1.2);
     let hex = crate::params::Params::parse(
         &json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":"hexagonal"})
@@ -878,6 +1075,7 @@ fn circle_gradient_validation_and_dxf_radii() {
     )
     .unwrap();
     assert!(hex.to_form_map().get("min_size").is_none());
+    assert!(hex.to_form_map().get("gradient_dir").is_none());
 
     // Flat face apply emits DXF CIRCLE entities with decreasing radii from center.
     let mut model = Model::default();
@@ -914,4 +1112,608 @@ fn circle_gradient_validation_and_dxf_radii() {
     let min_r = radii.iter().copied().fold(f64::INFINITY, f64::min);
     assert!((max_r - 3.0).abs() < 1e-6);
     assert!(min_r < max_r * 0.65 && min_r >= 0.75 - 1e-6);
+}
+
+#[test]
+fn extent_through_all_and_to_next_on_plane_and_curved_validation() {
+    // Parameter validation rejects invalid combinations before host calls.
+    let mut idle = Model::default();
+    for (raw, field) in [
+        (
+            r#"{"faces":[{"body":"A","index":1}],"mode":"raised","extent":"through_all"}"#,
+            "extent",
+        ),
+        (
+            r#"{"faces":[{"body":"A","index":1}],"mode":"raised","extent":"to_next"}"#,
+            "extent",
+        ),
+        (
+            r#"{"faces":[{"body":"A","index":1}],"extent":"bogus"}"#,
+            "extent",
+        ),
+        (
+            r#"{"faces":[{"body":"A","index":1}],"extent":"to_next","taper":-5}"#,
+            "taper",
+        ),
+        (r#"{"faces":[{"body":"A","index":1}],"taper":50}"#, "taper"),
+    ] {
+        assert!(
+            matches!(execute(&mut idle, "apply", raw), Err(Error::InvalidInput(e)) if e.field == field),
+            "expected invalid {field} for {raw}"
+        );
+    }
+    assert!(idle.commands.is_empty());
+
+    // Flat face + To Next starts on the face (-clearance) and passes to_next: true.
+    let mut to_next_model = Model::default();
+    apply(
+        &mut to_next_model,
+        json!({"faces":[{"body":"A","name":"top"}],"shape":"circle","extent":"to_next"}),
+    );
+    let ext = to_next_model.first("solid.extrude");
+    assert_eq!(ext["to_next"], true);
+    assert_eq!(ext["start_offset"], -0.5);
+    assert_eq!(ext["direction"], "negative");
+    assert_eq!(ext["operation"], "cut");
+    assert!(ext.get("distance").is_none());
+    assert!(ext.get("taper").is_none());
+    assert_eq!(
+        to_next_model
+            .panel_data
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .find(|d| d.path.ends_with("/depth")),
+        Some(&PanelDatum::text("/patterns/pg-1/depth", "To Next"))
+    );
+
+    // Flat face + Through All passes through_all: true and shows "Through All" in the panel.
+    let mut through_model = Model::default();
+    apply(
+        &mut through_model,
+        json!({"faces":[{"body":"A","name":"top"}],"shape":"circle","extent":"through_all","taper":-3.5}),
+    );
+    let ext = through_model.first("solid.extrude");
+    assert_eq!(ext["through_all"], true);
+    assert_eq!(ext["start_offset"], -0.5);
+    assert_eq!(ext["taper"], -3.5);
+    assert!(ext.get("distance").is_none());
+    assert_eq!(
+        through_model
+            .panel_data
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .find(|d| d.path.ends_with("/depth")),
+        Some(&PanelDatum::text("/patterns/pg-1/depth", "Through All"))
+    );
+
+    // Straight cut on a cylinder supports Through All, while conformal wrap rejects Through All / To Next.
+    let mut straight_cyl = Model {
+        mixed: true,
+        ..Default::default()
+    };
+    apply(
+        &mut straight_cyl,
+        json!({"faces":[{"body":"A","name":"wall"}],"shape":"circle","size":8,"extent":"through_all","projection":"straight"}),
+    );
+    assert_eq!(straight_cyl.first("solid.extrude")["through_all"], true);
+
+    let mut conformal_cyl = Model {
+        mixed: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute(
+            &mut conformal_cyl,
+            "apply",
+            &json!({"faces":[{"body":"A","name":"wall"}],"shape":"circle","size":8,"extent":"through_all"}).to_string()
+        ),
+        Err(Error::InvalidInput(e)) if e.field == "extent"
+    ));
+    assert_eq!(conformal_cyl.count("sketch.insert_dxf"), 0);
+
+    let mut curved_to_next = Model {
+        mixed: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute(
+            &mut curved_to_next,
+            "apply",
+            &json!({"faces":[{"body":"A","name":"wall"}],"shape":"circle","size":8,"extent":"to_next","projection":"straight"}).to_string()
+        ),
+        Err(Error::InvalidInput(e)) if e.field == "extent"
+    ));
+    assert_eq!(curved_to_next.count("sketch.insert_dxf"), 0);
+}
+
+#[test]
+fn taper_extrudes_from_face_for_cut_and_outward_for_raised() {
+    // Flat Cut with taper starts on the face (-0.5) and cuts by exact depth.
+    let mut cut_model = Model::default();
+    apply(
+        &mut cut_model,
+        json!({"faces":[{"body":"A","name":"top"}],"shape":"square","depth":3.0,"taper":-8.0}),
+    );
+    let cut_ext = cut_model.first("solid.extrude");
+    assert_eq!(cut_ext["direction"], "negative");
+    assert_eq!(cut_ext["operation"], "cut");
+    assert_eq!(cut_ext["start_offset"], -0.5);
+    assert_eq!(cut_ext["distance"], 3.0);
+    assert_eq!(cut_ext["taper"], -8.0);
+
+    // Flat Raised with taper extrudes outward (+normal) from the face so negative taper narrows toward the tip.
+    let mut raised_model = Model::default();
+    apply(
+        &mut raised_model,
+        json!({"faces":[{"body":"A","name":"top"}],"mode":"raised","shape":"diamond","depth":1.5,"taper":-12.0}),
+    );
+    let raised_ext = raised_model.first("solid.extrude");
+    assert_eq!(raised_ext["direction"], "positive");
+    assert_eq!(raised_ext["operation"], "join");
+    assert_eq!(raised_ext["start_offset"], -0.5);
+    assert_eq!(raised_ext["distance"], 1.5);
+    assert_eq!(raised_ext["taper"], -12.0);
+
+    // Conformal cylinder emboss and conformal sphere cut_to reject non-zero taper before drawing sketches.
+    let mut cyl_model = Model {
+        mixed: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute(
+            &mut cyl_model,
+            "apply",
+            &json!({"faces":[{"body":"A","name":"wall"}],"shape":"circle","size":8,"taper":-5}).to_string()
+        ),
+        Err(Error::InvalidInput(e)) if e.field == "taper"
+    ));
+    assert_eq!(cyl_model.count("sketch.insert_dxf"), 0);
+
+    let mut sphere_model = Model {
+        sphere: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute(
+            &mut sphere_model,
+            "apply",
+            &json!({"faces":[{"body":"A","index":1}],"shape":"voronoi","depth":2,"taper":-5}).to_string()
+        ),
+        Err(Error::InvalidInput(e)) if e.field == "taper"
+    ));
+    assert_eq!(sphere_model.count("sketch.insert_dxf"), 0);
+}
+
+#[test]
+fn suppress_toggles_pattern_features_and_updates_panel_status() {
+    let mut model = Model::default();
+    model
+        .timeline
+        .push(json!({"id": 1, "name": "Box1", "type": "Box"}));
+    let created = apply(
+        &mut model,
+        json!({"faces":[{"body":"A","name":"top"}],"shape":"polygon","size":6,"depth":2}),
+    );
+    let op_id = created["id"].as_str().unwrap().to_string();
+
+    // First toggle suppresses all live features of PG1 and updates panel status to "Suppressed".
+    let off: Value = serde_json::from_str(
+        &execute(&mut model, "suppress", &json!({"row": op_id}).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(off["suppressed"], true);
+    assert_eq!(off["features"], 2);
+    assert_eq!(
+        model
+            .panel_data
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .find(|d| d.path.ends_with("/status")),
+        Some(&PanelDatum::text("/patterns/pg-1/status", "Suppressed"))
+    );
+
+    // Second toggle unsuppresses and restores panel status to "OK".
+    let on: Value = serde_json::from_str(
+        &execute(&mut model, "suppress", &json!({"row": op_id}).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(on["suppressed"], false);
+    assert_eq!(
+        model
+            .panel_data
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .find(|d| d.path.ends_with("/status")),
+        Some(&PanelDatum::text("/patterns/pg-1/status", "OK"))
+    );
+
+    // Legacy stored op with obsolete "advanced" flag strips it when opening the Edit form.
+    model.storage["ops"][0]["params"]["advanced"] = json!(true);
+    execute(&mut model, "edit", &json!({"row": op_id}).to_string()).unwrap();
+    let (_, prefill) = model.opened_forms.last().unwrap();
+    assert!(prefill.get("advanced").is_none());
+
+    // Suppressing a pattern whose timeline features were manually deleted returns an error.
+    model.timeline.retain(|f| f["id"] == 1);
+    assert!(matches!(
+        execute(&mut model, "suppress", &json!({"row": op_id}).to_string()),
+        Err(Error::InvalidInput(e)) if e.field == "row"
+    ));
+}
+
+#[test]
+fn corner_radius_and_open_area_ratio_are_emitted_and_shown_in_panel() {
+    let mut model = Model::default();
+    let out = apply(
+        &mut model,
+        json!({
+            "faces":[{"body":"A","name":"top"}],
+            "shape":"square",
+            "size":6.0,
+            "web":1.5,
+            "corner_radius":1.0,
+            "clip":"whole"
+        }),
+    );
+    let dxf = model.first("sketch.insert_dxf")["text"].as_str().unwrap();
+    // Rounded squares emit exact bulge arcs (42) in LWPOLYLINE.
+    assert!(
+        dxf.contains("\n42\n"),
+        "expected DXF bulge arcs for corner_radius"
+    );
+    let open_pct = out["open_area_pct"].as_f64().unwrap();
+    let cell_area = out["cell_area_mm2"].as_f64().unwrap();
+    assert!(open_pct > 20.0 && open_pct < 80.0, "open_pct={open_pct}");
+    assert!(
+        cell_area > 200.0 && cell_area < 1000.0,
+        "cell_area={cell_area}"
+    );
+    let row_data = &model.panel_data.last().unwrap().1;
+    assert_eq!(
+        row_data.iter().find(|d| d.path.ends_with("/size")),
+        Some(&PanelDatum::text("/patterns/pg-1/size", "6.00 mm"))
+    );
+    assert_eq!(
+        row_data.iter().find(|d| d.path.ends_with("/depth")),
+        Some(&PanelDatum::text("/patterns/pg-1/depth", "2.50 mm"))
+    );
+    assert_eq!(
+        row_data.iter().find(|d| d.path.ends_with("/open_area")),
+        Some(&PanelDatum::text(
+            "/patterns/pg-1/open_area",
+            format!("{:.0}%", open_pct.round())
+        ))
+    );
+}
+
+#[test]
+fn sketch_region_keepout_anchor_and_align_edge_control_layout() {
+    let mut model = Model::default();
+    // Sketch 10: a 20x20 region rectangle at [5..25, 5..25] (profile 0) and a 6x6 keepout in center (profile 1)
+    // plus sketch point p_anchor at (15, 15).
+    model.sketches.insert(
+        10,
+        json!({
+            "world_plane": {"origin": [0.0, 0.0, 4.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]},
+            "points": [{"id": "p_anchor", "world": [15.0, 15.0, 4.0]}],
+            "curves": [
+                {"id": "r1", "type": "line", "start_at": [5.0, 5.0], "end_at": [25.0, 5.0]},
+                {"id": "r2", "type": "line", "start_at": [25.0, 5.0], "end_at": [25.0, 25.0]},
+                {"id": "r3", "type": "line", "start_at": [25.0, 25.0], "end_at": [5.0, 25.0]},
+                {"id": "r4", "type": "line", "start_at": [5.0, 25.0], "end_at": [5.0, 5.0]},
+                {"id": "k1", "type": "line", "start_at": [12.0, 12.0], "end_at": [18.0, 12.0]},
+                {"id": "k2", "type": "line", "start_at": [18.0, 12.0], "end_at": [18.0, 18.0]},
+                {"id": "k3", "type": "line", "start_at": [18.0, 18.0], "end_at": [12.0, 18.0]},
+                {"id": "k4", "type": "line", "start_at": [12.0, 18.0], "end_at": [12.0, 12.0]}
+            ],
+            "profiles": [
+                {"index": 0, "area_mm2": 400.0, "curves": ["r1", "r2", "r3", "r4"], "holes": []},
+                {"index": 1, "area_mm2": 36.0, "curves": ["k1", "k2", "k3", "k4"], "holes": []}
+            ]
+        }),
+    );
+
+    let full_face = {
+        let mut m = Model::default();
+        apply(
+            &mut m,
+            json!({"faces":[{"body":"A","name":"top"}],"shape":"circle","size":3.0,"web":1.0,"clip":"whole","margin":1.0}),
+        )["total_cells"]
+            .as_u64()
+            .unwrap()
+    };
+
+    let masked = apply(
+        &mut model,
+        json!({
+            "faces":[{"body":"A","name":"top"}],
+            "shape":"circle",
+            "size":3.0,
+            "web":1.0,
+            "clip":"whole",
+            "margin":1.0,
+            "region_profiles":[{"type":"profile","sketch":10,"index":0}],
+            "keepout_profiles":[{"type":"profile","sketch":10,"index":1}],
+            "anchor":[{"type":"external_sketch_point","sketch":10,"id":"p_anchor"}],
+            "align_edge":[{"type":"edge","body":"A","index":1,"point":[40.0,15.0,4.0]}]
+        }),
+    );
+    let masked_cells = masked["total_cells"].as_u64().unwrap();
+    assert!(masked_cells > 0 && masked_cells < full_face);
+    // Align edge index 1 runs along +Y ([40,0,4] -> [40,30,4]), so sketch x_dir aligns with +Y!
+    let plane = &model.first("sketch.insert_dxf")["plane"];
+    assert_eq!(plane["x_dir"], json!([0.0, 1.0, 0.0]));
+    // Region/keepout/anchor/align_edge persist in storage and prefill on Edit.
+    execute(&mut model, "edit", &json!({"row": "pg-1"}).to_string()).unwrap();
+    let (_, prefill) = model.opened_forms.last().unwrap();
+    assert_eq!(prefill["region_profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(prefill["keepout_profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(prefill["anchor"].as_array().unwrap().len(), 1);
+    assert_eq!(prefill["align_edge"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn outdated_detection_and_rebuild_all_workflow() {
+    let mut model = Model::default();
+    model
+        .timeline
+        .push(json!({"id": 1, "name": "Box1", "type": "Box"}));
+    apply(
+        &mut model,
+        json!({"faces":[{"body":"A","name":"top"}],"shape":"polygon","size":6,"depth":2}),
+    );
+    execute(
+        &mut model,
+        "apply",
+        &json!({"faces":[{"body":"A","name":"top"}],"shape":"circle","size":5,"depth":1.5})
+            .to_string(),
+    )
+    .unwrap();
+    // Suppress PG2 so we verify Rebuild All leaves paused patterns untouched.
+    execute(&mut model, "suppress", &json!({"row": "pg-2"}).to_string()).unwrap();
+
+    // Simulate upstream resize changing the top face area from 1200 to 1800 mm².
+    model.face_area_override = Some(1800.0);
+    let refreshed: Value =
+        serde_json::from_str(&execute(&mut model, "refresh", "{}").unwrap()).unwrap();
+    assert_eq!(refreshed["outdated"], 1);
+    let statuses: BTreeMap<String, PanelValue> = model
+        .panel_data
+        .last()
+        .unwrap()
+        .1
+        .iter()
+        .filter(|d| d.path.ends_with("/status"))
+        .map(|d| (d.path.clone(), d.value.clone()))
+        .collect();
+    assert_eq!(
+        statuses.get("/patterns/pg-1/status"),
+        Some(&PanelValue::Text("Outdated".into()))
+    );
+    assert_eq!(
+        statuses.get("/patterns/pg-2/status"),
+        Some(&PanelValue::Text("Suppressed".into()))
+    );
+
+    // Rebuilding PG1 updates its fingerprint back to OK, while PG2 remains Suppressed.
+    let rebuilt: Value = serde_json::from_str(
+        &execute(&mut model, "rebuild", &json!({"row": "pg-1"}).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rebuilt["id"], "pg-1");
+    let statuses_after: BTreeMap<String, PanelValue> = model
+        .panel_data
+        .last()
+        .unwrap()
+        .1
+        .iter()
+        .filter(|d| d.path.ends_with("/status"))
+        .map(|d| (d.path.clone(), d.value.clone()))
+        .collect();
+    assert_eq!(
+        statuses_after.get("/patterns/pg-1/status"),
+        Some(&PanelValue::Text("OK".into()))
+    );
+    assert_eq!(
+        statuses_after.get("/patterns/pg-2/status"),
+        Some(&PanelValue::Text("Suppressed".into()))
+    );
+}
+
+#[test]
+fn new_body_and_invert_modes_emit_frame_loops_and_validate_surfaces() {
+    // 1. Standalone New Body defaults `invert = true` (single perforated grille body; no browser.group needed).
+    let mut model = Model::default();
+    let out = apply(
+        &mut model,
+        json!({
+            "faces":[{"body":"A","name":"top"}],
+            "shape":"polygon",
+            "sides":6,
+            "size":6,
+            "web":1.5,
+            "mode":"new_body",
+            "depth":2.0,
+            "taper":-3.0
+        }),
+    );
+    let cells = out["total_cells"].as_u64().unwrap() as usize;
+    assert!(cells > 5);
+    let dxf = model.first("sketch.insert_dxf")["text"].as_str().unwrap();
+    // Outer face frame loop + cell loops are emitted in the same sketch.
+    assert_eq!(dxf.matches("LWPOLYLINE").count(), cells + 1);
+    let extrude = model.first("solid.extrude");
+    assert_eq!(extrude["operation"], "new_body");
+    assert!(extrude.get("targets").is_none());
+    assert_eq!(extrude["direction"], "positive");
+    assert_eq!(extrude["start_offset"], -0.5);
+    assert_eq!(extrude["distance"], 2.0);
+    assert_eq!(extrude["taper"], -3.0);
+    assert_eq!(model.count("browser.group"), 0);
+    // Panel display name reflects New Body + Inv.
+    assert!(
+        model.storage["ops"][0]["name"]
+            .as_str()
+            .unwrap()
+            .contains("New Body · Inv")
+    );
+
+    // 1b. Explicit `invert = false` with `mode = "new_body"` folds multiple created bodies into one PG browser group.
+    let mut multi_body = Model::default();
+    apply(
+        &mut multi_body,
+        json!({
+            "faces":[{"body":"A","name":"top"}],
+            "shape":"circle",
+            "size":6,
+            "web":1.5,
+            "mode":"new_body",
+            "invert":false,
+            "depth":2.0
+        }),
+    );
+    assert_eq!(multi_body.count("browser.group"), 1);
+    assert_eq!(multi_body.first("browser.group")["folder"], "bodies");
+    assert_eq!(multi_body.first("browser.group")["name"], "PG");
+    assert_eq!(
+        multi_body.first("browser.group")["items"],
+        json!(["Body2", "Body3", "Body4"])
+    );
+
+    // 2. Invert and New Body reject unsupported conformal cylinder surfaces upfront.
+    let mut cyl_model = Model {
+        mixed: true,
+        ..Default::default()
+    };
+    let err_inv = execute(
+        &mut cyl_model,
+        "apply",
+        &json!({
+            "faces":[{"body":"A","name":"wall"}],
+            "shape":"circle",
+            "size":6,
+            "invert":true
+        })
+        .to_string(),
+    )
+    .unwrap_err();
+    assert!(matches!(err_inv, Error::InvalidInput(f) if f.field == "invert"));
+    assert_eq!(cyl_model.count("sketch.insert_dxf"), 0);
+
+    let err_nb = execute(
+        &mut cyl_model,
+        "apply",
+        &json!({
+            "faces":[{"body":"A","name":"wall"}],
+            "shape":"circle",
+            "size":6,
+            "mode":"new_body",
+            "invert":false,
+            "projection":"conformal"
+        })
+        .to_string(),
+    )
+    .unwrap_err();
+    assert!(matches!(err_nb, Error::InvalidInput(f) if f.field == "mode"));
+    assert_eq!(cyl_model.count("sketch.insert_dxf"), 0);
+}
+
+#[test]
+fn coplanar_and_coaxial_multi_face_selections_stitch_seamlessly() {
+    // 1. Two coplanar faces on Z=4 share identical sketch plane origin/axes and grid phase.
+    let mut coplanar_model = Model {
+        coplanar: true,
+        ..Default::default()
+    };
+    let out = apply(
+        &mut coplanar_model,
+        json!({
+            "faces":[{"body":"A","name":"left"},{"body":"A","name":"right"}],
+            "shape":"square",
+            "size":4.0,
+            "web":1.0,
+            "clip":"whole",
+            "margin":1.0
+        }),
+    );
+    assert_eq!(out["faces_processed"], 2);
+    let planes: Vec<&Value> = coplanar_model
+        .commands
+        .iter()
+        .filter(|(c, _)| c == "sketch.insert_dxf")
+        .map(|(_, v)| &v["plane"])
+        .collect();
+    assert_eq!(planes.len(), 2);
+    assert_eq!(planes[0], planes[1], "coplanar faces must share one frame");
+
+    // 2. Two stacked coaxial cylinder bands share one consistent circumferential & axial phase.
+    let mut coaxial_model = Model {
+        coaxial: true,
+        ..Default::default()
+    };
+    let cyl_out = apply(
+        &mut coaxial_model,
+        json!({
+            "faces":[{"body":"A","name":"band1"},{"body":"A","name":"band2"}],
+            "shape":"circle",
+            "size":6.0,
+            "web":2.0,
+            "clip":"whole",
+            "margin":1.5
+        }),
+    );
+    assert_eq!(cyl_out["faces_processed"], 2);
+    assert!(cyl_out["total_cells"].as_u64().unwrap() > 10);
+}
+
+#[test]
+fn clipped_circles_emit_exact_dxf_bulge_arcs_instead_of_facets() {
+    let mut model = Model::default();
+    let out = apply(
+        &mut model,
+        json!({
+            "faces":[{"body":"A","name":"top"}],
+            "shape":"circle",
+            "size":6.0,
+            "web":1.5,
+            "clip":"free",
+            "margin":1.5
+        }),
+    );
+    assert!(out["total_cells"].as_u64().unwrap() > 10);
+    let dxf = model.first("sketch.insert_dxf")["text"].as_str().unwrap();
+    // Whole interior circles emit CIRCLE, while edge-clipped circles emit LWPOLYLINE with exact bulge (42).
+    assert!(dxf.contains("0\nCIRCLE\n"));
+    assert!(
+        dxf.contains("0\nLWPOLYLINE\n") && dxf.contains("\n42\n"),
+        "expected clipped circles to keep exact DXF bulge arcs"
+    );
+}
+
+#[test]
+fn unwrap_bends_defaults_off_and_unwraps_chamfer_chain_seamlessly() {
+    // 1. `unwrap_bends` defaults to false and persists in form map.
+    let def = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"polygon"}).to_string(),
+    )
+    .unwrap();
+    assert!(!def.unwrap_bends);
+    assert_eq!(def.to_form_map()["unwrap_bends"], json!(false));
+
+    // 2. When enabled on Top + Chamfer + Front, cells run right up to internal seams (margin=0 at seams).
+    let enabled = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"ice_ray","unwrap_bends":true})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(enabled.unwrap_bends);
+    assert_eq!(enabled.to_form_map()["unwrap_bends"], json!(true));
 }

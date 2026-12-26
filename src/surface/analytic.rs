@@ -28,7 +28,7 @@ pub(super) fn sag(r: f64, w: f64) -> f64 {
 }
 pub(super) fn procedural(s: &GridSpec) -> bool {
     s.is_fibonacci()
-        || s.is_radial_gradient()
+        || s.is_gradient()
         || matches!(
             s.shape,
             CellShape::Seigaiha
@@ -185,11 +185,25 @@ fn pick(ctx: &mut Context, i: &FaceInput, pt: Vec3) -> Result<Vec3> {
 }
 pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan> {
     let CylinderInfo {
-        origin: o,
-        axis,
+        origin: raw_o,
+        axis: raw_axis,
         radius: r,
     } = i.face.cylinder.unwrap();
-    let axis = norm3(axis).unwrap_or([0., 0., 1.]);
+    let coaxial = match i.stitch {
+        Some(StitchRef::Coaxial {
+            origin,
+            axis,
+            rad,
+            tan,
+            v_mid,
+        }) => Some((origin, axis, rad, tan, v_mid)),
+        _ => None,
+    };
+    let (o, axis) = if let Some((co_o, co_axis, _, _, _)) = coaxial {
+        (co_o, co_axis)
+    } else {
+        (raw_o, norm3(raw_axis).unwrap_or([0., 0., 1.]))
+    };
     let pts = edge_sample_points(i.edges);
     let (mut lo, mut hi) = bounds(pts.iter().map(|&v| dot3(sub3(v, o), axis)));
     if hi - lo < 1e-4 {
@@ -220,8 +234,33 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
         (r - (r * 0.25).min(1.)).max(0.2)
     };
     let plane = Plane::rounded(add3(o, scale3(rad, plane_r)), tan, axis);
+    let seed_plane = if let Some((co_o, co_axis, co_rad, co_tan, _)) = coaxial {
+        Plane::rounded(add3(co_o, scale3(co_rad, plane_r)), co_tan, co_axis)
+    } else {
+        plane
+    };
     let wrap_width = full.then_some(TAU * r);
-    let spec = p.spec(&plane, wrap_width, false);
+    let mut spec = p.spec(&seed_plane, wrap_width, false);
+    let project_cyl = |pt: Vec3| -> Vec2 {
+        let rel = sub3(pt, o);
+        let v = dot3(rel, axis);
+        let rv = axial(rel, axis);
+        let u = wrap_angle(dot3(rv, tan).atan2(dot3(rv, rad))) * r;
+        [u, v]
+    };
+    if let Some(dir) = ctx.refs.align_dir_3d {
+        let du = dot3(dir, tan);
+        let dv = dot3(dir, axis);
+        if du.hypot(dv) > 1e-4 {
+            spec.angle_deg += dv.atan2(du).to_degrees();
+        }
+    }
+    if let Some(anchor_3d) = ctx.refs.anchor_3d {
+        spec.anchor_uv = Some(project_cyl(anchor_3d));
+    } else if let Some((_, _, co_rad, co_tan, v_mid)) = coaxial {
+        let d_theta = wrap_angle(dot3(rad, co_tan).atan2(dot3(rad, co_rad)));
+        spec.anchor_uv = Some([-d_theta * r, v_mid]);
+    }
     let domain = Domain2D {
         u_min: -span * r / 2.,
         u_max: span * r / 2.,
@@ -238,7 +277,57 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
     } else {
         pick(ctx, i, surface([0., mid]))?
     };
-    let raw = rectangular(domain, &spec, p.margin, full);
+    let keepout_holes: Vec<Vec<Vec2>> = ctx
+        .refs
+        .keepouts
+        .iter()
+        .map(|k| {
+            k.outer_3d
+                .iter()
+                .map(|&pt| project_cyl(pt))
+                .collect::<Vec<_>>()
+        })
+        .filter(|poly| poly.len() >= 3 && poly_area2(poly).abs() > 1e-4)
+        .collect();
+    let Domain2D {
+        u_min: a,
+        u_max: b,
+        v_min: c,
+        v_max: e,
+    } = domain;
+    let mut raw = clip_cells_to_boundary(
+        generate_cells(domain, &spec, p.margin),
+        &[[a, c], [b, c], [b, e], [a, e]],
+        &keepout_holes,
+        &spec,
+        p.margin,
+        full,
+    );
+    if !ctx.refs.regions.is_empty() {
+        let mut combined = Vec::new();
+        for reg in &ctx.refs.regions {
+            let outer: Vec<Vec2> = reg.outer_3d.iter().map(|&pt| project_cyl(pt)).collect();
+            if outer.len() < 3 || poly_area2(&outer).abs() <= 1e-4 {
+                continue;
+            }
+            let mut holes = keepout_holes.clone();
+            for h in &reg.holes_3d {
+                let hp: Vec<Vec2> = h.iter().map(|&pt| project_cyl(pt)).collect();
+                if hp.len() >= 3 && poly_area2(&hp).abs() > 1e-4 {
+                    holes.push(hp);
+                }
+            }
+            combined.extend(clip_cells_to_boundary(
+                raw.clone(),
+                &outer,
+                &holes,
+                &spec,
+                p.margin,
+                full,
+            ));
+        }
+        raw = combined;
+    }
     let cells = filter_cells_by_classify(
         ctx,
         i,

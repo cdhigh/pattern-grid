@@ -9,6 +9,7 @@ mod ice_ray;
 mod math;
 mod params;
 mod sketch;
+mod sketch_refs;
 mod store;
 mod surface;
 
@@ -43,6 +44,11 @@ pub(crate) fn panel_declarations() -> Declarations {
                                 entry: "rebuild".into(),
                             },
                             ButtonSpec {
+                                label: "Suppress".into(),
+                                icon: None,
+                                entry: "suppress".into(),
+                            },
+                            ButtonSpec {
                                 label: "Delete".into(),
                                 icon: None,
                                 entry: "remove".into(),
@@ -72,12 +78,17 @@ pub(crate) fn panel_declarations() -> Declarations {
                                 Column {
                                     key: "size".into(),
                                     label: "Size".into(),
-                                    unit: Some("length".into()),
+                                    unit: None,
                                 },
                                 Column {
                                     key: "depth".into(),
                                     label: "Depth".into(),
-                                    unit: Some("length".into()),
+                                    unit: None,
+                                },
+                                Column {
+                                    key: "open_area".into(),
+                                    label: "Open %".into(),
+                                    unit: None,
                                 },
                                 Column {
                                     key: "status".into(),

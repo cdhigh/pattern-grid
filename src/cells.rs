@@ -6,6 +6,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 mod clip;
 mod concentric;
 mod fibonacci;
+mod fillet;
 mod gradient;
 mod leaf_vein;
 mod procedural;
@@ -13,6 +14,7 @@ mod seigaiha;
 mod stripe;
 pub use clip::clip_cells_to_boundary;
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
+pub use fillet::{apply_corner_radius, cell_area};
 pub use leaf_vein::generate_bounded as generate_leaf_vein_bounded;
 pub(crate) use leaf_vein::simplify_for_sphere as simplify_leaf_vein_for_sphere;
 pub(crate) use seigaiha::{
@@ -51,6 +53,14 @@ pub enum DotGrid {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum GradientDir {
+    #[default]
+    Radial,
+    RadialIn,
+    Linear,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CellClip {
     Whole,
     #[default]
@@ -73,8 +83,10 @@ pub struct GridSpec {
     pub size: f64,
     pub min_size: f64,
     pub web: f64,
+    pub corner_radius: f64,
     pub angle_deg: f64,
     pub dot_grid: DotGrid,
+    pub gradient_dir: GradientDir,
     pub sides: usize,
     pub slot_ratio: f64,
     pub stripe_end: StripeEnd,
@@ -87,6 +99,7 @@ pub struct GridSpec {
     pub wrap_width: Option<f64>,
     pub seamless_wrap: bool,
     pub center_origin: bool,
+    pub anchor_uv: Option<Vec2>,
 }
 impl Default for GridSpec {
     fn default() -> Self {
@@ -96,8 +109,10 @@ impl Default for GridSpec {
             size: 6.,
             min_size: 1.5,
             web: 1.5,
+            corner_radius: 0.,
             angle_deg: 0.,
             dot_grid: DotGrid::Hexagonal,
+            gradient_dir: GradientDir::Radial,
             sides: 6,
             slot_ratio: 2.5,
             stripe_end: StripeEnd::Rounded,
@@ -110,11 +125,26 @@ impl Default for GridSpec {
             wrap_width: None,
             seamless_wrap: true,
             center_origin: false,
+            anchor_uv: None,
         }
     }
 }
 
 impl GridSpec {
+    pub fn supports_corner_radius(&self) -> bool {
+        matches!(
+            self.shape,
+            CellShape::Polygon
+                | CellShape::Square
+                | CellShape::Diamond
+                | CellShape::Triangle
+                | CellShape::Kumiko
+                | CellShape::Kagome
+                | CellShape::IceRay
+                | CellShape::Voronoi
+        ) || (self.shape == CellShape::Stripe && self.stripe_end == StripeEnd::Square)
+    }
+
     pub(crate) fn centered_motif(&self) -> bool {
         self.center_origin
             && matches!(
@@ -132,8 +162,12 @@ impl GridSpec {
             )
     }
 
-    pub(crate) fn is_radial_gradient(&self) -> bool {
-        self.shape == CellShape::Circle && self.dot_grid == DotGrid::Gradient
+    pub(crate) fn is_gradient(&self) -> bool {
+        self.dot_grid == DotGrid::Gradient
+            && matches!(
+                self.shape,
+                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
+            )
     }
 }
 
@@ -574,7 +608,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     if spec.is_fibonacci() {
         return fibonacci::generate(domain, spec, margin);
     }
-    if spec.is_radial_gradient() {
+    if spec.is_gradient() {
         return gradient::generate(domain, spec, margin);
     }
     match spec.shape {
@@ -623,7 +657,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     }
     let mut phase_x = 0.;
     let mut phase_y = 0.;
-    if !spec.center_origin && aligned(90.) {
+    if spec.anchor_uv.is_none() && !spec.center_origin && aligned(90.) {
         let half_v = match spec.shape {
             Triangle | Kumiko => grid.size,
             Diamond => grid.size * FRAC_1_SQRT_2,
@@ -649,7 +683,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     } else {
         (grid.size + grid.web) * 0.5
     };
-    if spec.centered_motif() && spec.shape == Kumiko {
+    if spec.anchor_uv.is_none() && spec.centered_motif() && spec.shape == Kumiko {
         // Opposite rows exchange up and down triangles. Place their shared
         // horizontal symmetry line through the face center.
         phase_y = (pitch_y - r_eff) * 0.5;
@@ -665,14 +699,18 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     };
     let (s, c) = radians(spec.angle_deg).sin_cos();
     let rotate = |x: f64, y: f64| [x * c - y * s, x * s + y * c];
-    let origin = [
-        if seamless {
-            0.
-        } else {
-            (domain.u_min + domain.u_max) * 0.5
-        },
+    let domain_mid = [
+        (domain.u_min + domain.u_max) * 0.5,
         (domain.v_min + domain.v_max) * 0.5,
     ];
+    let origin = if let Some(anchor) = spec.anchor_uv {
+        if seamless { [0., anchor[1]] } else { anchor }
+    } else {
+        [if seamless { 0. } else { domain_mid[0] }, domain_mid[1]]
+    };
+    if seamless && let Some(anchor) = spec.anchor_uv {
+        phase_x = anchor[0].rem_euclid(pitch_x);
+    }
     let partial = spec.clip != CellClip::Whole && spec.shape != Quatrefoil;
     let fits = |place_origin: Vec2, t: &Template| {
         if spec.shape == Seigaiha {
@@ -706,7 +744,13 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         x_ok && y - pad >= domain.v_min + margin - 0.5 && y + pad <= domain.v_max - margin + 0.5
     };
 
-    let diag = (width * 0.5).hypot(height * 0.5) + pitch_x + pitch_y;
+    let max_u_dist = (domain.u_min - origin[0])
+        .abs()
+        .max((domain.u_max - origin[0]).abs());
+    let max_v_dist = (domain.v_min - origin[1])
+        .abs()
+        .max((domain.v_max - origin[1]).abs());
+    let diag = max_u_dist.hypot(max_v_dist) + pitch_x + pitch_y;
     let max_col = ((diag / pitch_x).ceil() + 1.) as i32;
     let max_row = ((diag / pitch_y).ceil() + 1.) as i32;
     let mut cells = Vec::new();
@@ -719,8 +763,8 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         .fold(0., f64::max)
         + if paired { pitch_x * 0.5 + r_eff } else { 0. }
         + 1.;
-    let half_u = wrap.map_or(width.abs() / 2., |w| w / 2. + origin[0].abs()) + reach;
-    let half_v = height.abs() / 2. + reach;
+    let half_u = wrap.map_or(max_u_dist, |w| w / 2. + origin[0].abs()) + reach;
+    let half_v = max_v_dist + reach;
     for row in -max_row..=max_row {
         let parity = if stagger > 0. { (row & 1) as usize } else { 0 };
         let lattice_row = if stagger > 0. { row.div_euclid(2) } else { row };
@@ -747,7 +791,7 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         };
         for col in start..=end {
             let mut lx = if seamless {
-                -wrap_width / 2. + (col as f64 + 0.5) * pitch_x + shift
+                -wrap_width / 2. + (col as f64 + 0.5) * pitch_x + shift + phase_x
             } else {
                 col as f64 * pitch_x + shift + phase_x
             };
@@ -824,10 +868,10 @@ mod tests {
         // Counts and weighted geometry from ts_src for a 62 x 26 mm face
         // with a clockwise square opening. Order affects sketch grouping.
         let reference = [
-            (Circle, 6, 42, 42, 13770.33736),
+            (Circle, 6, 42, 42, 13819.24044),
             (Square, 6, 50, 24, 14216.46611),
             (Polygon, 6, 48, 42, 27701.50141),
-            (Slot, 6, 23, 13, 4002.86046),
+            (Slot, 6, 23, 13, 3980.86208),
             (Quatrefoil, 6, 22, 18, 1496.48519),
             (Triangle, 6, 38, 27, 18970.51101),
             (Kumiko, 6, 92, 56, 31903.97316),
@@ -1176,15 +1220,23 @@ mod tests {
         );
         let bottom_clipped: Vec<_> = snap_cells
             .iter()
-            .filter(|c| c.arc_outline.is_empty() && c.center[1] < 10.)
+            .filter(|c| {
+                c.center[1] < 10.
+                    && (c.arc_outline.is_empty()
+                        || c.arc_outline.iter().any(|&(_, b)| b.abs() <= 1e-6))
+            })
             .collect();
-        // Expect multiple bottom-clipped bands per column (outer + middle arches).
+        // Expect multiple bottom-clipped bands per column (outer + middle arches) with preserved arcs.
         assert!(
             bottom_clipped.len() >= 30,
             "expected bottom-clipped arches across all 15 columns, got {}",
             bottom_clipped.len()
         );
-        assert!(bottom_clipped.iter().all(|c| poly_area2(&c.vertices) > 0.));
+        assert!(
+            bottom_clipped
+                .iter()
+                .all(|c| !c.arc_outline.is_empty() && poly_area2(&c.vertices) > 0.)
+        );
     }
 
     #[test]

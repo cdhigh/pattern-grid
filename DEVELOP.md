@@ -17,18 +17,18 @@ SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0
 
 在平面上，**Seigaiha**、**Kumiko**、**Kagome** 以及 **Layout = Fibonacci** 按选面外轮廓的范围居中，边缘吸附也以该中心为基准。Kumiko 和 Kagome 方向与矩形边缘对齐时，左右和上下分别对称。
 
-## 修改与重建图案
+## 修改、抑制与重建图案
 
-每次执行 **Pattern Grid** 生成图案时，插件默认将相关草图与特征收纳为时间轴分组 **PG**，并把原始参数和目标面信息自动保存在当前 `.sc` 设计文件中（不主动弹出侧边面板打扰建模）。
+每次执行 **Pattern Grid** 生成图案时，插件默认将本次所有目标面产生的草图与特征收纳为一个单一时间轴分组 **PG**，并把原始参数、区域/对齐引用、开孔率与目标面几何指纹自动保存在当前 `.sc` 设计文件中（不主动弹出侧边面板打扰建模）。表单顶部直接放目标面选择，下方分为四个可折叠分区（`Pattern`、`Depth & Edge`、默认折叠的 `Region & Alignment (Optional)` 与 `Advanced`），支持 2D 多边形 **Corner radius**（精确 DXF 圆弧）、**Depth mode**（`Distance` / `To Next` / `Through All`）、**Taper angle**（±45° 拔模斜度）、草图 **Region / Keep-out profiles** 以及 **Origin anchor / Align edge**。
 
-后续需要修改、重建或删除已有图案时：
+后续需要修改、重建、抑制或删除已有图案时：
 
-1. 在菜单栏打开 **Plugins › Pattern Grid › Pattern Grid Panel**，调出 **Pattern Grid** 停靠面板。
+1. 点击功能区或菜单中的 **Manage Patterns**，调出 **Pattern Grid** 停靠面板（展示两位小数的 `Size` / `Depth`、整数 `Open %` 开孔率与实时状态，上游尺寸变化后自动标为 `Outdated`）。
 2. 在列表中选中对应图案（或双击该行）：
-   - **Edit**（或双击行）：弹出预填好旧参数的编辑表单，修改参数后点击 **Update Pattern**（支持开启 **Preview** 预览）；如需换面可在 **Replace faces (optional)** 重新选面，留空则沿用原目标面。插件会自动回滚到该 **PG** 分组之前原地重建，再恢复后续时间轴特征，全程为单步 Undo。
+   - **Edit**（或双击行）：弹出预填好旧参数与选面的编辑表单，修改参数后点击 **Update Pattern**（支持开启 **Preview** 预览）；如需换面可在 **Target faces** 调整选面，留空则沿用原目标面。插件会自动回滚到该 **PG** 分组之前原地重建，再恢复后续时间轴特征，全程为单步 Undo。
    - **Rebuild**：上游基体尺寸修改后，一键按当前几何原地重新生成该图案。
-   - **Delete**：删除该图案对应的 **PG** 分组及特征并移除记录。
-   - **Refresh**：手动同步最新时间轴状态（面板打开期间也会随设计变更自动刷新状态）。
+   - **Suppress**：一键切换该图案全部时间轴特征的抑制/恢复状态（单步 Undo），方便在高密度图案存在时先临时屏蔽以加速后续建模。
+   - **Delete**：删除该图案对应的时间轴分组及特征并移除记录。
 
 ## 构建和发布
 

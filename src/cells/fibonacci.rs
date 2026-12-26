@@ -11,10 +11,10 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
     if width <= 0. || height <= 0. {
         return vec![];
     }
-    let center = [
+    let center = spec.anchor_uv.unwrap_or([
         (domain.u_min + domain.u_max) * 0.5,
         (domain.v_min + domain.v_max) * 0.5,
-    ];
+    ]);
     let proto = build_single_cell([0.; 2], spec, false);
     let r_cell = proto.outer_radius;
     let c = (2. * r_cell + spec.web) / MIN_SPACING;

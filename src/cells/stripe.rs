@@ -80,9 +80,16 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
         let v1 = domain.v_max - margin;
         let len = v1 - v0;
         let mid_v = (v0 + v1) * 0.5;
+        let phase_u = spec
+            .anchor_uv
+            .map(|a| a[0].rem_euclid(actual_pitch))
+            .unwrap_or(0.5 * actual_pitch);
         let mut cells = Vec::with_capacity(cols as usize);
         for col in 0..cols {
-            let u = -wrap_width * 0.5 + (col as f64 + 0.5) * actual_pitch;
+            let mut u = -wrap_width * 0.5 + col as f64 * actual_pitch + phase_u;
+            if u > wrap_width * 0.5 - 1e-6 {
+                u -= wrap_width;
+            }
             if let Some(cell) = make_stripe([u, mid_v], stripe_width, len, 0., spec.stripe_end) {
                 cells.push(cell);
             }
@@ -90,10 +97,10 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
         return cells;
     }
 
-    let origin = [
+    let origin = spec.anchor_uv.unwrap_or([
         (domain.u_min + domain.u_max) * 0.5,
         (domain.v_min + domain.v_max) * 0.5,
-    ];
+    ]);
     let theta = radians(spec.angle_deg);
     let (s, c) = theta.sin_cos();
     let across = [c, s];
@@ -115,9 +122,12 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
         l_min = l_min.min(l);
         l_max = l_max.max(l);
     }
-    let half_a = (a_max - a_min) * 0.5;
-    let span_a = (2. * half_a - 2. * margin).max(0.);
-    let phase_a = phase(span_a, size * 0.5, pitch);
+    let span_a = ((a_max - a_min) - 2. * margin).max(0.);
+    let phase_a = if spec.anchor_uv.is_some() {
+        0.
+    } else {
+        phase(span_a, size * 0.5, pitch)
+    };
     let (l0, l1) = if aligned_v {
         (l_min + margin, l_max - margin)
     } else {
@@ -125,16 +135,19 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
     };
     let len = l1 - l0;
     let mid_l = (l0 + l1) * 0.5;
-    let max_col = ((half_a / pitch).ceil() as i32) + 1;
-    let limit_a = if spec.clip == CellClip::Whole || spec.stripe_end == StripeEnd::Rounded {
-        half_a - margin - size * 0.5 + 1e-6
+    let pad_a = if spec.clip == CellClip::Whole || spec.stripe_end == StripeEnd::Rounded {
+        margin + size * 0.5 - 1e-6
     } else {
-        half_a - margin + size * 0.5 + 1e-6
+        margin - size * 0.5 - 1e-6
     };
+    let a_lo = a_min + pad_a;
+    let a_hi = a_max - pad_a;
+    let col_min = ((a_lo - phase_a) / pitch).floor() as i32 - 1;
+    let col_max = ((a_hi - phase_a) / pitch).ceil() as i32 + 1;
     let mut cells = Vec::new();
-    for col in -max_col..=max_col {
+    for col in col_min..=col_max {
         let a = col as f64 * pitch + phase_a;
-        if a.abs() > limit_a {
+        if a < a_lo || a > a_hi {
             continue;
         }
         let center = add2(origin, add2(scale2(across, a), scale2(along, mid_l)));
@@ -210,7 +223,12 @@ pub(super) fn clip(
                     }
                 }
                 for (t0, t1) in segs {
-                    let len = (t1 - t0) + width;
+                    let t0 = t0.max(-cell.slot_half_len);
+                    let t1 = t1.min(cell.slot_half_len);
+                    if t1 < t0 - 1e-6 {
+                        continue;
+                    }
+                    let len = (t1 - t0).max(0.) + width;
                     if len < width - 1e-6 {
                         continue;
                     }
@@ -341,7 +359,14 @@ pub(super) fn clip(
                         }
                     }
                 } else {
-                    // Concave outer polygon: use centerline intervals trimmed by outer edges.
+                    // Concave outer polygon: use centerline intervals trimmed by outer edges,
+                    // clamped to this segment's existing longitudinal extent.
+                    let (mut c_lo, mut c_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for &v in &cell.vertices {
+                        let t = dot2(sub2(v, cell.center), along);
+                        c_lo = c_lo.min(t);
+                        c_hi = c_hi.max(t);
+                    }
                     let mut segs = line_poly_intervals(cell.center, along, &outer_ccw);
                     let clear = pad + hw;
                     for (a, b) in edges2(&outer_ccw) {
@@ -352,11 +377,13 @@ pub(super) fn clip(
                         }
                     }
                     for (t0, t1) in segs {
-                        let len = (t1 - t0) + cell.diameter;
+                        let e0 = (t0 - hw).max(c_lo);
+                        let e1 = (t1 + hw).min(c_hi);
+                        let len = e1 - e0;
                         if len < 0.1 {
                             continue;
                         }
-                        let mid = add2(cell.center, scale2(along, (t0 + t1) * 0.5));
+                        let mid = add2(cell.center, scale2(along, (e0 + e1) * 0.5));
                         if let Some(piece) =
                             make_stripe(mid, cell.diameter, len, spec.angle_deg, StripeEnd::Square)
                         {
@@ -575,6 +602,61 @@ mod tests {
             assert_eq!(cell.kind, CellKind::FreePoly);
             for &[x, y] in &cell.vertices {
                 assert!(x.abs() <= 19. + 1e-5 && y.abs() <= 9. + 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn two_pass_bend_seam_clip_preserves_outer_margin_for_rounded_and_square_stripes() {
+        let domain = Domain2D {
+            u_min: 0.,
+            u_max: 120.,
+            v_min: 0.,
+            v_max: 80.,
+        };
+        let margin = 4.0;
+        let outer_ext = [[0., 0.], [70., 0.], [70., 80.], [0., 80.]];
+        // Pass 2 strip rect spans +/-10 beyond v_min..v_max, as in `chain.rs`.
+        let strip_rect = [[0., -10.], [59.25, -10.], [59.25, 90.], [0., 90.]];
+        for end in [StripeEnd::Rounded, StripeEnd::Square] {
+            for angle_deg in [0.0, 90.0] {
+                let spec = GridSpec {
+                    shape: CellShape::Stripe,
+                    stripe_end: end,
+                    size: 4.0,
+                    web: 1.5,
+                    angle_deg,
+                    ..Default::default()
+                };
+                let raw = generate(domain, &spec, margin);
+                let pass1 = clip(raw, &outer_ext, &[], &spec, margin, false);
+                let pass2 = clip(
+                    pass1,
+                    &strip_rect,
+                    &[],
+                    &GridSpec {
+                        clip: CellClip::Free,
+                        ..spec
+                    },
+                    0.0,
+                    false,
+                );
+                assert!(
+                    !pass2.is_empty(),
+                    "expected stripes for {end:?} angle={angle_deg}"
+                );
+                for cell in &pass2 {
+                    for &[x, y] in cell.check_points() {
+                        assert!(
+                            y >= margin - 1e-4 && y <= 80.0 - margin + 1e-4,
+                            "{end:?} angle={angle_deg} violated v margin {margin}: y={y:.3}"
+                        );
+                        assert!(
+                            x >= margin - 1e-4 && x <= 59.25 + 1e-4,
+                            "{end:?} angle={angle_deg} violated u bounds: x={x:.3}"
+                        );
+                    }
+                }
             }
         }
     }

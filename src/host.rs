@@ -75,6 +75,8 @@ pub struct ModelFace {
 }
 #[derive(Clone, Debug, Deserialize, Default)]
 pub struct ModelEdge {
+    #[serde(default)]
+    pub index: usize,
     pub name: String,
     pub start: Vec3,
     pub mid: Vec3,
@@ -91,7 +93,6 @@ pub struct ClassifyItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelValue {
     Text(String),
-    Number(f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,18 +108,11 @@ impl PanelDatum {
             value: PanelValue::Text(text.into()),
         }
     }
-    pub fn number(path: impl Into<String>, value: f64) -> Self {
-        Self {
-            path: path.into(),
-            value: PanelValue::Number(value),
-        }
-    }
     fn into_wit(self) -> Datum {
         Datum {
             path: self.path,
             value: match self.value {
                 PanelValue::Text(s) => UiValue::Text(s),
-                PanelValue::Number(n) => UiValue::Number(n),
             },
         }
     }

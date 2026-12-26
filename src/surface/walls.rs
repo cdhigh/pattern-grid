@@ -55,9 +55,28 @@ struct Frame {
     basis: Basis,
 }
 impl Frame {
-    // Keep lattice rows parallel to the longest projected boundary chord.
+    // Keep lattice rows parallel to the reference edge (when provided) or the longest boundary chord.
     fn aligned(anchor: Vec3, n: Vec3, edges: &[ModelEdge]) -> Self {
+        Self::aligned_with_dir(anchor, n, edges, None)
+    }
+    fn aligned_with_dir(
+        anchor: Vec3,
+        n: Vec3,
+        edges: &[ModelEdge],
+        align_dir: Option<Vec3>,
+    ) -> Self {
         let mut basis = ortho_basis(n);
+        if let Some(dir) = align_dir {
+            let tangent = sub3(dir, scale3(n, dot3(dir, n)));
+            if let Some(x) = norm3(tangent).filter(|_| len3(tangent) > 1e-4)
+                && let Some(y) = norm3(cross3(n, x))
+            {
+                return Self {
+                    anchor,
+                    basis: Basis { x, y, z: n },
+                };
+            }
+        }
         let mut best_len = 1e-3;
         let mut best = None;
         for e in edges {
@@ -450,7 +469,26 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
         } else {
             &edge_pts
         });
-    let mut frame = Frame::aligned(mean(refs), normal, edges);
+    let coplanar_stitch = if is_plane {
+        match input.stitch {
+            Some(StitchRef::Coplanar {
+                origin,
+                basis,
+                union_domain,
+            }) => Some((origin, basis, union_domain)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let mut frame = if let Some((origin, basis, _)) = coplanar_stitch {
+        Frame {
+            anchor: origin,
+            basis,
+        }
+    } else {
+        Frame::aligned_with_dir(mean(refs), normal, edges, ctx.refs.align_dir_3d)
+    };
     let points: Vec<_> = refs
         .iter()
         .chain(&edge_pts)
@@ -514,46 +552,153 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
             seam = Some(w);
         }
     }
+    // Preserve real geometric face holes separately from user keep-out zones so Invert mode
+    // keeps existing holes open while keeping keep-out zones solid.
+    let original_holes = boundary.holes.clone();
+    for keepout in &ctx.refs.keepouts {
+        let poly: Vec<Vec2> = keepout.outer_3d.iter().map(|&p| frame.project(p)).collect();
+        if poly.len() >= 3 && poly_area2(&poly).abs() > 1e-4 {
+            boundary.holes.push(Contour::new(poly).ccw());
+        }
+    }
+    let region_polys: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = ctx
+        .refs
+        .regions
+        .iter()
+        .filter_map(|reg| {
+            let outer: Vec<Vec2> = reg.outer_3d.iter().map(|&p| frame.project(p)).collect();
+            if outer.len() < 3 || poly_area2(&outer).abs() <= 1e-4 {
+                return None;
+            }
+            let holes: Vec<Vec<Vec2>> = reg
+                .holes_3d
+                .iter()
+                .map(|h| h.iter().map(|&p| frame.project(p)).collect::<Vec<_>>())
+                .filter(|h| h.len() >= 3 && poly_area2(h).abs() > 1e-4)
+                .map(|h| Contour::new(h).ccw())
+                .collect();
+            Some((Contour::new(outer).ccw(), holes))
+        })
+        .collect();
+    if !region_polys.is_empty() {
+        let mut rb = empty_box();
+        for (outer, _) in &region_polys {
+            for &p in outer {
+                include_point(&mut rb, p, 0.);
+            }
+        }
+        if rb.u_min.is_finite() && rb.u_max > rb.u_min + 1e-3 && rb.v_max > rb.v_min + 1e-3 {
+            domain = Domain2D {
+                u_min: domain.u_min.max(rb.u_min),
+                u_max: domain.u_max.min(rb.u_max),
+                v_min: domain.v_min.max(rb.v_min),
+                v_max: domain.v_max.min(rb.v_max),
+            };
+        }
+    }
     let planar_motif = is_plane
         && (params.grid.is_fibonacci()
-            || params.grid.is_radial_gradient()
+            || params.grid.is_gradient()
             || matches!(
                 params.grid.shape,
                 CellShape::Kumiko | CellShape::Kagome | CellShape::Seigaiha
             ));
-    if planar_motif && boundary.outer.len() >= 3 {
+    if planar_motif && region_polys.is_empty() && boundary.outer.len() >= 3 {
         domain = boundary.bounds();
     }
     let clearance = if is_plane { 0.5 } else { 2.5 };
     let plane = frame.plane(hi + clearance);
-    let spec = params.spec(
+    let mut spec = params.spec(
         &plane,
         None,
-        is_plane && (planar_motif || boundary.circular(domain)),
+        coplanar_stitch.is_none() && is_plane && (planar_motif || boundary.circular(domain)),
     );
-    let candidates = if spec.shape == CellShape::LeafVein && boundary.outer.len() >= 3 {
-        generate_leaf_vein_bounded(
-            domain,
-            &boundary.outer,
-            &boundary.holes,
-            &spec,
-            params.margin,
-        )
+    if let Some(anchor_3d) = ctx.refs.anchor_3d {
+        spec.anchor_uv = Some(frame.project(anchor_3d));
+    } else if coplanar_stitch.is_some() {
+        spec.anchor_uv = Some([0., 0.]);
+    }
+    let clip_margin = if params.invert && is_plane {
+        params.margin.max(0.15)
     } else {
-        generate_cells(domain, &spec, params.margin)
+        params.margin
     };
-    let kept = clip_cells_to_boundary(
+    // For coplanar stitched faces, span-dependent layouts (gradient, fibonacci, concentric,
+    // voronoi, ice_ray) generate over the shared union domain so one continuous pattern
+    // flows across all coplanar faces before clipping to each face's outline.
+    let gen_domain = if let Some((_, _, union_domain)) = coplanar_stitch
+        && region_polys.is_empty()
+        && (spec.is_gradient()
+            || spec.is_fibonacci()
+            || matches!(
+                spec.shape,
+                CellShape::Concentric | CellShape::Voronoi | CellShape::IceRay
+            )) {
+        union_domain
+    } else {
+        domain
+    };
+    let candidates = if spec.shape == CellShape::LeafVein && boundary.outer.len() >= 3 {
+        let outer_for_vein = if region_polys.len() == 1 {
+            &region_polys[0].0
+        } else {
+            &boundary.outer
+        };
+        generate_leaf_vein_bounded(domain, outer_for_vein, &boundary.holes, &spec, clip_margin)
+    } else {
+        generate_cells(gen_domain, &spec, clip_margin)
+    };
+    let mut kept = clip_cells_to_boundary(
         candidates,
         &boundary.outer,
         &boundary.holes,
         &spec,
-        params.margin,
+        clip_margin,
         false,
     );
+    if !region_polys.is_empty() {
+        let mut combined = Vec::new();
+        for (outer, reg_holes) in &region_polys {
+            let mut holes = boundary.holes.clone();
+            holes.extend(reg_holes.iter().cloned());
+            let clipped =
+                clip_cells_to_boundary(kept.clone(), outer, &holes, &spec, clip_margin, false);
+            combined.extend(clipped);
+        }
+        kept = combined;
+    }
+    let frame_loops = if params.invert && is_plane {
+        let mut loops_out = Vec::new();
+        if !region_polys.is_empty() {
+            for (outer, reg_holes) in &region_polys {
+                if outer.len() >= 3 {
+                    loops_out.push(outer.clone());
+                }
+                for h in reg_holes {
+                    if h.len() >= 3 {
+                        loops_out.push(h.clone());
+                    }
+                }
+            }
+        } else {
+            if boundary.outer.len() >= 3 {
+                loops_out.push(boundary.outer.clone());
+            }
+            for h in &original_holes {
+                if h.len() >= 3 {
+                    loops_out.push(h.clone());
+                }
+            }
+        }
+        loops_out
+    } else {
+        vec![]
+    };
     let mut plan = Plan {
         face_pick_point: round3(input.pick_point),
         plane,
         domain,
+        frame_loops,
         kind: if is_plane {
             Kind::Plane
         } else {
