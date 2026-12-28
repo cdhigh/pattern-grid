@@ -8,21 +8,29 @@
 
 ## Key Features
 
-- **15 Pattern Shapes**
-  - **Polygon** (3–16 sides, default hexagon / honeycomb)
-  - **Square**, **Diamond** (0° knurling / diamond grip), **Triangle**, **Circle**
+- **18 Pattern Shapes**
+  - **Polygon** (3–16 sides, default hexagon / honeycomb; supports Hexagonal, Square, Fibonacci, Gradient & Packed layouts)
+  - **Square** (classic solid grid, or basketweave hatched squares with `2–8` alternating orthogonal **Stripes** and rounded or square ends)
+  - **Diamond** (Classic 0° knurling / grid, **Interlaced** double-bar lattice with diagonal crosses & adjustable **Small ratio**, or **Plaid** multi-bar diamond grid with `1–8` narrow band **Stripes**)
+  - **Triangle** (isogrid triangulation)
+  - **Circle** (Hexagonal, Square, Fibonacci, Gradient, or organic **Packed** circumcircle layout; Square & Hexagonal layouts also support interstitial **Gap holes** — curved **Star** or secondary **Circle**)
   - **Concentric** (circular fan grille with configurable radial spokes, ring spacing, and center hub)
-  - **Slot** (stadium slots with adjustable length-to-width ratio)
+  - **Slot** (rounded stadium slots or square-ended brick/rectangle tiles with adjustable length-to-width ratio `1.0–8.0` and optional corner radius; pair Square ends with Hexagonal layout for brick-bond patterns)
   - **Stripe** (rounded or square ends, ideal for bottle-cap ribs and louver vents)
-  - **Quatrefoil**
+  - **Quatrefoil** (Classic standalone quatrefoils or **Lattice** cross-grid fretwork passing through checkerboard quatrefoils with exact circular arcs)
   - **Seigaiha** (Japanese wave fans with 2–6 concentric arcs)
-  - **Kumiko** & **Kagome** (traditional lattice patterns)
-  - **Ice Ray** & **Voronoi** (organic procedural patterns with seed and irregularity controls)
+  - **Shippo** (traditional overlapping-circle arc lattice — **Classic** four-pointed concave stars & petals, or **Double** full-grid diamonds, shields & spindles)
+  - **Kumiko** & **Kagome** (traditional star & woven trihexagonal lattice patterns)
+  - **Isometric Cube** (Rhombille tumbling-block tiling with `1–8` parallel **Stripes** per face)
+  - **Y-Chevron** (nested tri-axial Y-weave chevrons)
+  - **Ice Ray** & **Voronoi** (organic procedural patterns with **Seed** and **Irregularity** controls; **Ice Ray** supports **Classic** oblique T-junction lattice with optional `2–8` parallel **Stripes** and bolder primary divider ribs, or **Orthogonal** interlocking L-shaped fretwork)
   - **Leaf Vein** grows from one off-center root along the longer axis. The main vein tapers into a network of finer branches and closed loops. **Angle** rotates growth on flat faces. **Seed** changes the layout, **Irregularity** changes spacing and curvature, and **Web** scales the vein widths. Fine connections can be narrower than the Web value.
 
-![15 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
+![18 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
 
-- **Flexible Layouts**: Hexagonal, Square, Fibonacci spiral, and **Gradient** layouts for Polygon, Circle, Slot, and Quatrefoil — supporting **Radial (center → edge)**, **Radial (edge → center)**, and **Linear (along angle)** size transitions with configurable **Min size**.
+- **Flexible Layouts & Variant Styles**: Hexagonal, Square, Fibonacci spiral, **Gradient** (Polygon, Circle, Slot, Quatrefoil), and organic **Packed** circumcircle packing (Circle & Polygon) — supporting **Radial (center → edge)**, **Radial (edge → center)**, **Linear (along angle)**, and **Random (organic)** size transitions with configurable **Min size** and **Seed** (for Circle in non-Whole clip, large residual curved-triangle pockets along the outer boundary are automatically cut out while keeping the interior strictly circular).
+
+![Variant Styles, Hatches & Organic Packing](docs/images/styles-layouts.png)
 - **Flat, Curved & Multi-Face Seamless Stitching**:
   - **Conformal wrap** follows cylinders (with seamless 360° wrap), cones, spheres (with constant radial depth), torus, revolved surfaces, and freeform walls.
   - **Straight cut** projects along a single direction across planar or curved faces.
@@ -56,7 +64,7 @@ After installation, a single **Pattern Grid** button appears on the **Model** an
 
 1. Click **Pattern Grid** on the **Model** or **Surface** tab (or **Plugins › Pattern Grid › Pattern Grid**).
 2. Select one or more **Target faces** in the 3D viewport.
-3. Under **Pattern**, choose **Cell shape**, optional **Layout** / **Gradient direction** / **Min size**, **Cell size**, **Web**, and optional **Corner radius**.
+3. Under **Pattern**, choose **Cell shape**, optional **Style** / **Stripes** / **Gap holes** / **End style** / **Layout** / **Gradient direction** / **Min size**, **Cell size**, **Web**, and optional **Corner radius**.
 4. Under **Depth & Edge**, choose **Mode** (**Cut**, **Raised**, or **New body**), optional **Invert (keep frame)**, **Depth mode** (**Distance**, **To Next**, or **Through All** for Cut), **Depth**, optional **Taper angle**, **Edge clip**, and **Margin**.
 5. *(Optional)* Expand **Region & Alignment (Optional)** to select sketch **Region profiles**, **Keep-out profiles**, an **Origin anchor**, or an **Align edge**.
 6. *(Optional)* Expand **Advanced** to configure **Projection**, **Grid angle**, **Seamless 360°**, **Seamless across bends**, **Max cells**, and **Group as PG**.

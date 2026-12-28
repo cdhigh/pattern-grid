@@ -24,10 +24,13 @@ pub struct Plane {
 }
 impl Plane {
     fn rounded(origin: Vec3, x: Vec3, y: Vec3) -> Self {
+        // Keep full f64 precision on unit basis vectors: 1e-6 rounding of
+        // x_dir/y_dir breaks orthogonality and tilts extruded cuts enough to
+        // cause SMLib certified_vertex_gaps failures during circular patterning.
         Self {
             origin: round3(origin),
-            x_dir: round3(x),
-            y_dir: round3(y),
+            x_dir: x,
+            y_dir: y,
         }
     }
 }
@@ -346,6 +349,9 @@ pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
                     for &idx in &group {
                         let f = &topo[&resolved[idx].body].0[resolved[idx].face_pos];
                         let mut pts = edge_sample_points(&resolved[idx].edges);
+                        for lp in chain_edge_loops_3d(&resolved[idx].edges, Some(ni), 0.02) {
+                            pts.extend(lp);
+                        }
                         pts.push(f.point);
                         pts.push(f.centroid);
                         for p in pts {

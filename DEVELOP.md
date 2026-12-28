@@ -1,6 +1,6 @@
 # Pattern Grid
 
-SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0.2.0`。支持正多边形（默认六边形，3–16 边）、方形、菱形（Diamond，0° 滚花/菱形网格）、三角形、圆形、同心圆、槽孔、条纹（Stripe，支持圆端/方端，适用于瓶盖防滑棱与百叶格栅）、四叶形、青海波（Seigaiha，可调 2–6 圈同心扇弧）、组子、笼目（Kagome）、冰裂纹和 Voronoi，其中正多边形/圆形/槽孔/四叶形的 **Layout** 支持六角、方形与斐波那契螺旋（Fibonacci）。图案可用于切除或凸起，支持多选面、贴合或直投、整体保留或边缘裁剪。
+SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0.2.0`。支持 18 种基础图案：正多边形（默认六边形，3–16 边）、方形（支持 2–8 根编织条纹）、菱形（Diamond，支持 Classic 0° 滚花、Interlaced 十字双菱格与 Plaid 多条斜格）、三角形、圆形（方格/六角排布可选星形/圆形间隙孔 Gap holes）、同心圆、槽孔（支持圆端/方端砖纹与圆角）、条纹（Stripe，圆端/方端，适用于瓶盖防滑棱与百叶格栅）、四叶形（Classic 与 Lattice 十字海棠格）、青海波（Seigaiha，可调 2–6 圈同心扇弧）、七宝纹（Shippo，Classic 与 Double 精确圆弧）、组子、笼目（Kagome）、等轴立方体（Isometric Cube，每面支持 1–8 根平行条纹）、Y 形人字纹（Y-Chevron）、冰裂纹（Classic 经典斜格支持 2–8 根平行条纹与加粗主筋，以及 Orthogonal 正交 L 形窗格）、Voronoi 与叶脉（Leaf Vein）。其中正多边形/圆形/槽孔/四叶形的 **Layout** 支持六角、方形、斐波那契螺旋（Fibonacci）与渐变（Gradient），圆形/正多边形还支持有机紧排（Packed）。图案可用于切除、凸起或独立实体，支持多选面、贴合或直投、无缝跨折弯、整体保留或精确圆弧边缘裁剪。
 
 ## 同心圆
 

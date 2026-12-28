@@ -9,14 +9,18 @@ mod fibonacci;
 mod fillet;
 mod gradient;
 mod leaf_vein;
+mod packed;
 mod procedural;
+mod quatrefoil;
 mod seigaiha;
+mod shippo;
 mod stripe;
 pub use clip::clip_cells_to_boundary;
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
 pub use fillet::{apply_corner_radius, cell_area};
 pub use leaf_vein::generate_bounded as generate_leaf_vein_bounded;
 pub(crate) use leaf_vein::simplify_for_sphere as simplify_leaf_vein_for_sphere;
+pub use packed::generate_bounded as generate_packed_bounded;
 pub(crate) use seigaiha::{
     fan_band_count as seigaiha_fan_count, retain_whole_fans as retain_whole_seigaiha_fans,
 };
@@ -36,8 +40,11 @@ pub enum CellShape {
     Stripe,
     Quatrefoil,
     Seigaiha,
+    Shippo,
     Kumiko,
     Kagome,
+    IsometricCube,
+    YChevron,
     IceRay,
     Voronoi,
     LeafVein,
@@ -50,6 +57,7 @@ pub enum DotGrid {
     Square,
     Fibonacci,
     Gradient,
+    Packed,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,6 +66,7 @@ pub enum GradientDir {
     Radial,
     RadialIn,
     Linear,
+    Random,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +85,48 @@ pub enum StripeEnd {
     Square,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuatrefoilStyle {
+    #[default]
+    Classic,
+    Lattice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShippoStyle {
+    #[default]
+    Classic,
+    Double,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GapHoles {
+    #[default]
+    None,
+    Star,
+    Circle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IceStyle {
+    #[default]
+    Classic,
+    Orthogonal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiamondStyle {
+    #[default]
+    Classic,
+    Interlaced,
+    Plaid,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GridSpec {
     pub shape: CellShape,
@@ -87,10 +138,17 @@ pub struct GridSpec {
     pub angle_deg: f64,
     pub dot_grid: DotGrid,
     pub gradient_dir: GradientDir,
+    pub gap_holes: GapHoles,
     pub sides: usize,
     pub slot_ratio: f64,
     pub stripe_end: StripeEnd,
     pub rings: usize,
+    pub quatrefoil_style: QuatrefoilStyle,
+    pub shippo_style: ShippoStyle,
+    pub ice_style: IceStyle,
+    pub diamond_style: DiamondStyle,
+    pub diamond_ratio: f64,
+    pub cube_stripes: usize,
     pub spokes: usize,
     pub ring_spacing: f64,
     pub hub_diameter: f64,
@@ -113,10 +171,17 @@ impl Default for GridSpec {
             angle_deg: 0.,
             dot_grid: DotGrid::Hexagonal,
             gradient_dir: GradientDir::Radial,
+            gap_holes: GapHoles::None,
             sides: 6,
             slot_ratio: 2.5,
             stripe_end: StripeEnd::Rounded,
             rings: 3,
+            quatrefoil_style: QuatrefoilStyle::Classic,
+            shippo_style: ShippoStyle::Classic,
+            ice_style: IceStyle::Classic,
+            diamond_style: DiamondStyle::Classic,
+            diamond_ratio: 0.5,
+            cube_stripes: 1,
             spokes: 8,
             ring_spacing: 6.,
             hub_diameter: 4.,
@@ -131,31 +196,76 @@ impl Default for GridSpec {
 }
 
 impl GridSpec {
+    pub(crate) fn is_striped_square(&self) -> bool {
+        self.shape == CellShape::Square && self.cube_stripes > 1
+    }
+
+    pub(crate) fn has_circle_gaps(&self) -> bool {
+        self.shape == CellShape::Circle
+            && self.gap_holes != GapHoles::None
+            && matches!(self.dot_grid, DotGrid::Square | DotGrid::Hexagonal)
+    }
+
+    pub(crate) fn is_orthogonal_ice_ray(&self) -> bool {
+        self.shape == CellShape::IceRay && self.ice_style == IceStyle::Orthogonal
+    }
+
+    pub(crate) fn is_striped_ice_ray(&self) -> bool {
+        self.shape == CellShape::IceRay
+            && self.ice_style == IceStyle::Classic
+            && self.cube_stripes > 1
+    }
+
+    pub(crate) fn is_interlaced_diamond(&self) -> bool {
+        self.shape == CellShape::Diamond && self.diamond_style == DiamondStyle::Interlaced
+    }
+
+    pub(crate) fn is_plaid_diamond(&self) -> bool {
+        self.shape == CellShape::Diamond && self.diamond_style == DiamondStyle::Plaid
+    }
+
+    pub(crate) fn is_lattice_quatrefoil(&self) -> bool {
+        self.shape == CellShape::Quatrefoil && self.quatrefoil_style == QuatrefoilStyle::Lattice
+    }
+
     pub fn supports_corner_radius(&self) -> bool {
         matches!(
             self.shape,
             CellShape::Polygon
-                | CellShape::Square
                 | CellShape::Diamond
                 | CellShape::Triangle
                 | CellShape::Kumiko
                 | CellShape::Kagome
+                | CellShape::IsometricCube
+                | CellShape::YChevron
                 | CellShape::IceRay
                 | CellShape::Voronoi
-        ) || (self.shape == CellShape::Stripe && self.stripe_end == StripeEnd::Square)
+        ) || (self.shape == CellShape::Square
+            && (self.cube_stripes <= 1 || self.stripe_end == StripeEnd::Square))
+            || (matches!(self.shape, CellShape::Stripe | CellShape::Slot)
+                && self.stripe_end == StripeEnd::Square)
     }
 
     pub(crate) fn centered_motif(&self) -> bool {
         self.center_origin
-            && matches!(
-                self.shape,
-                CellShape::Kumiko | CellShape::Kagome | CellShape::Seigaiha
-            )
+            && (self.is_interlaced_diamond()
+                || self.is_plaid_diamond()
+                || self.is_lattice_quatrefoil()
+                || matches!(
+                    self.shape,
+                    CellShape::Kumiko
+                        | CellShape::Kagome
+                        | CellShape::Seigaiha
+                        | CellShape::Shippo
+                        | CellShape::IsometricCube
+                        | CellShape::YChevron
+                ))
             && self.wrap_width.is_none()
     }
 
     pub(crate) fn is_fibonacci(&self) -> bool {
         self.dot_grid == DotGrid::Fibonacci
+            && !self.is_lattice_quatrefoil()
             && matches!(
                 self.shape,
                 CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
@@ -164,10 +274,16 @@ impl GridSpec {
 
     pub(crate) fn is_gradient(&self) -> bool {
         self.dot_grid == DotGrid::Gradient
+            && !self.is_lattice_quatrefoil()
             && matches!(
                 self.shape,
                 CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
             )
+    }
+
+    pub(crate) fn is_packed(&self) -> bool {
+        self.dot_grid == DotGrid::Packed
+            && matches!(self.shape, CellShape::Circle | CellShape::Polygon)
     }
 }
 
@@ -344,11 +460,27 @@ pub fn build_single_cell(center: Vec2, spec: &GridSpec, flip_triangle: bool) -> 
             cell.check_points = circle_check_points(center, size * 0.5, 8);
         }
         Slot => {
-            cell.kind = CellKind::Slot;
-            let length = size * spec.slot_ratio.max(1.2);
-            cell.slot_half_len = ((length - size) * 0.5).max(0.1);
-            cell.check_points = slot_check_points(center, size, cell.slot_half_len, angle_deg);
-            cell.outer_radius = length * 0.5;
+            let length = size * spec.slot_ratio.max(1.0);
+            if spec.stripe_end == StripeEnd::Square {
+                let hl = length * 0.5;
+                let hw = size * 0.5;
+                cell.sides = 4;
+                cell.outer_radius = hl.hypot(hw);
+                cell.vertices = transform_points(
+                    &[[-hl, -hw], [hl, -hw], [hl, hw], [-hl, hw]],
+                    center,
+                    angle_deg,
+                );
+            } else {
+                cell.kind = CellKind::Slot;
+                cell.slot_half_len = ((length - size) * 0.5).max(0.);
+                cell.check_points = if cell.slot_half_len <= 1e-4 {
+                    circle_check_points(center, size * 0.5, 8)
+                } else {
+                    slot_check_points(center, size, cell.slot_half_len, angle_deg)
+                };
+                cell.outer_radius = length * 0.5;
+            }
         }
         Stripe => {
             if let Some(stripe) = make_stripe(center, size, size * 2., angle_deg, spec.stripe_end) {
@@ -421,8 +553,27 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
             stagger,
             size * 0.5 / (PI / spec.sides.clamp(3, 16) as f64).cos(),
         ),
-        Square => (p, p, 0., size * 0.5 * SQRT_2),
-        Diamond => (p * SQRT_2, p * FRAC_1_SQRT_2, 0.5, size * FRAC_1_SQRT_2),
+        Square => {
+            if spec.is_striped_square() {
+                (2. * p, p, 0.5, size * 0.5 * SQRT_2)
+            } else {
+                (p, p, 0., size * 0.5 * SQRT_2)
+            }
+        }
+        Diamond => {
+            if spec.is_interlaced_diamond() {
+                let ratio = spec.diamond_ratio.clamp(0.15, 0.85);
+                let h = ((1. + 2. * ratio) / (1. + ratio)) * size + 4. * web;
+                let step = h * SQRT_2;
+                (step, step, 0., step * 0.5)
+            } else if spec.is_plaid_diamond() {
+                let m = spec.cube_stripes.clamp(1, 8) as f64;
+                let h = (1. + 0.30 * m) * size + (m + 1.) * web;
+                (h * SQRT_2, h * FRAC_1_SQRT_2, 0.5, h * FRAC_1_SQRT_2)
+            } else {
+                (p * SQRT_2, p * FRAC_1_SQRT_2, 0.5, size * FRAC_1_SQRT_2)
+            }
+        }
         Triangle | Kumiko => (3_f64.sqrt() * p, 1.5 * p, 0.5, size),
         Kagome => (
             2. * p,
@@ -430,11 +581,38 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
             0.5,
             (p - web / 3_f64.sqrt()).max(0.1),
         ),
+        IsometricCube => {
+            let h = size + spec.cube_stripes.clamp(1, 8) as f64 * web;
+            (
+                2. * h,
+                3_f64.sqrt() * h,
+                0.5,
+                ((2. * h - web) / 3_f64.sqrt()).max(0.1),
+            )
+        }
+        YChevron => {
+            let p = size * 0.5 + web;
+            (
+                6. * p,
+                3_f64.sqrt() * p,
+                0.5,
+                ((4. * p - web) / 3_f64.sqrt()).max(0.1),
+            )
+        }
         Slot => {
-            let length = size * spec.slot_ratio.max(1.2);
-            (length + web, p, stagger, length * 0.5)
+            let length = size * spec.slot_ratio.max(1.0);
+            let outer = if spec.stripe_end == StripeEnd::Square {
+                (length * 0.5).hypot(size * 0.5)
+            } else {
+                length * 0.5
+            };
+            (length + web, p, stagger, outer)
         }
         Stripe => (p, p, 0., size * 0.5),
+        Quatrefoil if spec.is_lattice_quatrefoil() => {
+            let s = quatrefoil::spacing(size, web);
+            (2. * s, s, 0.5, (s - web * 0.5).max(0.1))
+        }
         Quatrefoil if hex => {
             let step = size / 4. + (size / 2. + web) / SQRT_2;
             (2. * step, step, 0.5, size * 0.5)
@@ -442,6 +620,13 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
         Seigaiha => {
             let r = size + spec.rings.clamp(2, 6) as f64 * web;
             (2. * r, 0.5 * r, 0.5, (r - web * 0.5).max(0.1))
+        }
+        Shippo => {
+            let r = shippo::radius(size, web, spec.shippo_style);
+            match spec.shippo_style {
+                ShippoStyle::Classic => (2. * r, r, 0.5, (r - web * 0.5).max(0.1)),
+                ShippoStyle::Double => (r, r, 0., r * FRAC_1_SQRT_2),
+            }
         }
         _ => (p, if hex { h } else { p }, stagger, size * 0.5),
     };
@@ -568,8 +753,366 @@ fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
         }
         return out;
     }
+    if spec.shape == YChevron {
+        // Nested tri-axial Y-chevron (Bishamon-kikko weave): three congruent
+        // 120-degree L-tromino chevrons per hexagonal lattice point with exact
+        // constant rib width `web` on every edge.
+        let p = r_eff;
+        let band_w = p - spec.web;
+        if band_w < 0.08 {
+            return vec![];
+        }
+        let sqrt3 = 3_f64.sqrt();
+        let lam = 2. * p / sqrt3;
+        let d = spec.web / sqrt3;
+        let base = radians(spec.angle_deg + 30.);
+        let dirs: [Vec2; 3] = std::array::from_fn(|k| {
+            let (s, c) = (base + k as f64 * (TAU / 3.)).sin_cos();
+            [c, s]
+        });
+        let mut out = Vec::with_capacity(3);
+        for k in 0..3 {
+            let u = dirs[k];
+            let v = dirs[(k + 1) % 3];
+            let pt = |s: f64, t: f64| [s * u[0] + t * v[0], s * u[1] + t * v[1]];
+            let verts = vec![
+                pt(d, d),
+                pt(2. * lam - d, d),
+                pt(2. * lam - d, lam - d),
+                pt(lam - d, lam - d),
+                pt(lam - d, 2. * lam - d),
+                pt(d, 2. * lam - d),
+            ];
+            // Place `center` strictly inside the chevron elbow (vertex average
+            // falls outside in the concave reflex notch).
+            let center = pt(0.5 * lam, 0.5 * lam);
+            let cell = CellCandidate {
+                center,
+                outer_radius: radius_sq(&verts, center).sqrt(),
+                diameter: band_w,
+                sides: 6,
+                vertices: verts,
+                ..Default::default()
+            };
+            out.push(Template::new(cell));
+        }
+        return out;
+    }
+    if spec.shape == IsometricCube {
+        // Rhombille (isometric cube) tiling: three 60/120-degree rhombuses per
+        // hexagonal lattice point, each optionally subdivided into `stripes`
+        // parallel slots oriented with 3-fold rotational symmetry.
+        let n = spec.cube_stripes.clamp(1, 8);
+        let h = r_eff;
+        let sqrt3 = 3_f64.sqrt();
+        let a = 2. * h / sqrt3;
+        let delta = spec.web / sqrt3;
+        let s0 = delta;
+        let s1 = a - delta;
+        let step = a / n as f64;
+        let stripe_w = h / n as f64 - spec.web;
+        if s1 - s0 < 0.1 || stripe_w < 0.08 {
+            return vec![];
+        }
+        let mut out = Vec::with_capacity(3 * n);
+        let base = radians(spec.angle_deg + 30.);
+        let dirs: [Vec2; 3] = std::array::from_fn(|k| {
+            let (s, c) = (base + k as f64 * (TAU / 3.)).sin_cos();
+            [c, s]
+        });
+        for k in 0..3 {
+            let u = dirs[k];
+            let v = dirs[(k + 1) % 3];
+            let pt = |s: f64, t: f64| [s * u[0] + t * v[0], s * u[1] + t * v[1]];
+            for j in 0..n {
+                let t0 = j as f64 * step + delta;
+                let t1 = (j + 1) as f64 * step - delta;
+                if t1 - t0 < 0.08 {
+                    continue;
+                }
+                let verts = vec![pt(s0, t0), pt(s1, t0), pt(s1, t1), pt(s0, t1)];
+                let mut cell = free_poly(verts, stripe_w);
+                cell.sides = 4;
+                out.push(Template::new(cell));
+            }
+        }
+        return out;
+    }
+    if spec.is_striped_square() {
+        // Basketweave square tiling: each square of fixed side `tile_size`
+        // splits into `n` parallel slots, alternating 90 degrees across
+        // adjacent tiles via a staggered (2p, p) two-tile unit cell.
+        let n = spec.cube_stripes.clamp(2, 8);
+        let tile_pitch = r_eff;
+        let tile_size = tile_pitch - spec.web;
+        let slot_w = (tile_size - (n - 1) as f64 * spec.web) / n as f64;
+        if tile_size < 0.1 || slot_w < 0.08 {
+            return vec![];
+        }
+        let step = slot_w + spec.web;
+        let (s, c) = radians(spec.angle_deg).sin_cos();
+        let u = [c, s];
+        let v = [-s, c];
+        let tile1 = [tile_pitch * u[0], tile_pitch * u[1]];
+        let mut out = Vec::with_capacity(2 * n);
+        for j in 0..n {
+            let off = (j as f64 - (n as f64 - 1.) * 0.5) * step;
+            if let Some(cell) = make_stripe(
+                [off * v[0], off * v[1]],
+                slot_w,
+                tile_size,
+                spec.angle_deg - 90.,
+                spec.stripe_end,
+            ) {
+                out.push(Template::new(cell));
+            }
+            if let Some(cell) = make_stripe(
+                [tile1[0] + off * u[0], tile1[1] + off * u[1]],
+                slot_w,
+                tile_size,
+                spec.angle_deg,
+                spec.stripe_end,
+            ) {
+                out.push(Template::new(cell));
+            }
+        }
+        return out;
+    }
+    if spec.has_circle_gaps() {
+        let p = r_eff;
+        let main_d = (p - spec.web).max(0.2);
+        let r_c = main_d * 0.5;
+        let r_out = r_c + spec.web;
+        let rad = radians(spec.angle_deg);
+        let make_circle = |local_center: Vec2, diam: f64| {
+            let center = rot2(local_center, rad);
+            Template::new(CellCandidate {
+                kind: CellKind::Circle,
+                center,
+                diameter: diam,
+                outer_radius: diam * 0.5,
+                check_points: circle_check_points(center, diam * 0.5, 8),
+                ..Default::default()
+            })
+        };
+        let mut out = Vec::with_capacity(3);
+        out.push(make_circle([0., 0.], main_d));
+        match spec.dot_grid {
+            DotGrid::Square => {
+                let h = 0.5 * p;
+                let g = p * FRAC_1_SQRT_2 - r_out;
+                if g > 0.1 {
+                    match spec.gap_holes {
+                        GapHoles::Circle => out.push(make_circle([h, h], 2. * g)),
+                        GapHoles::Star => {
+                            if let Some(star) = shippo::make_star([h, h], h, r_out, rad) {
+                                out.push(Template::new(star));
+                            }
+                        }
+                        GapHoles::None => {}
+                    }
+                }
+            }
+            DotGrid::Hexagonal => {
+                let sqrt3 = 3_f64.sqrt();
+                let g = p / sqrt3 - r_out;
+                if g > 0.1 {
+                    let g_up = [0.5 * p, p / (2. * sqrt3)];
+                    let g_dn = [0., p / sqrt3];
+                    match spec.gap_holes {
+                        GapHoles::Circle => {
+                            out.push(make_circle(g_up, 2. * g));
+                            out.push(make_circle(g_dn, 2. * g));
+                        }
+                        GapHoles::Star => {
+                            if let Some(up) = shippo::make_tri_star(g_up, p, r_out, false, rad) {
+                                out.push(Template::new(up));
+                            }
+                            if let Some(dn) = shippo::make_tri_star(g_dn, p, r_out, true, rad) {
+                                out.push(Template::new(dn));
+                            }
+                        }
+                        GapHoles::None => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return out;
+    }
+    if spec.is_interlaced_diamond() {
+        // Chinese Lattice Series 11 (十字双菱格):
+        // Axis-aligned square lattice (P, P) with P = sqrt(2) * H, H = 3*s + m.
+        // Each unit cell owns 8 openings with exact constant rib width `web`:
+        // - 1 short X-cross at (0, 0) surrounded by 4 small diamonds at (±s, ±s)
+        // - 1 long X-cross at (H, 0) (in X/Y: (P/2, P/2))
+        // - 1 horizontal bowtie at (H/2, H/2) (in X/Y: (0, P/2))
+        // - 1 vertical bowtie at (H/2, -H/2) (in X/Y: (P/2, 0))
+        let ratio = spec.diamond_ratio.clamp(0.15, 0.85);
+        let h = r_eff * FRAC_1_SQRT_2;
+        let eff_size = (h - 4. * spec.web) * (1. + ratio) / (1. + 2. * ratio);
+        let s_clear = eff_size * ratio / (1. + ratio);
+        let m_clear = eff_size * (1. - ratio) / (1. + ratio);
+        if s_clear < 0.08 || m_clear < 0.08 {
+            return vec![];
+        }
+        let s = s_clear + spec.web;
+        let m = m_clear + spec.web;
+        let hw = 0.5 * spec.web;
+        let rad = radians(spec.angle_deg + 45.);
+        let (sa, ca) = rad.sin_cos();
+        let pt = |u: f64, v: f64| [u * ca - v * sa, u * sa + v * ca];
+        let mut out = Vec::with_capacity(8);
+
+        let push_cross = |out: &mut Vec<Template>, cu: f64, cv: f64, a: f64, b: f64| {
+            let local = [
+                [-a, -b],
+                [a, -b],
+                [a, -a],
+                [b, -a],
+                [b, a],
+                [a, a],
+                [a, b],
+                [-a, b],
+                [-a, a],
+                [-b, a],
+                [-b, -a],
+                [-a, -a],
+            ];
+            let verts: Vec<Vec2> = local
+                .into_iter()
+                .map(|[du, dv]| pt(cu + du, cv + dv))
+                .collect();
+            let center = pt(cu, cv);
+            out.push(Template::new(CellCandidate {
+                center,
+                outer_radius: radius_sq(&verts, center).sqrt(),
+                diameter: 2. * a,
+                sides: 12,
+                vertices: verts,
+                ..Default::default()
+            }));
+        };
+
+        let a = 0.5 * s_clear;
+        // 1. Short X-cross at diagonal (0, 0).
+        push_cross(&mut out, 0., 0., a, 1.5 * s - hw);
+
+        // 2. Four small diamonds at diagonal (±s, ±s).
+        for (cu, cv) in [(s, s), (-s, s), (-s, -s), (s, -s)] {
+            let verts = vec![
+                pt(cu - a, cv - a),
+                pt(cu + a, cv - a),
+                pt(cu + a, cv + a),
+                pt(cu - a, cv + a),
+            ];
+            let mut cell = free_poly(verts, s_clear);
+            cell.sides = 4;
+            out.push(Template::new(cell));
+        }
+
+        // 3. Long X-cross at diagonal (H, 0).
+        push_cross(&mut out, h, 0., a, 1.5 * s + m - hw);
+
+        // 4. Horizontal bowtie at diagonal (H/2, H/2) (notches at SW and NE in diagonal coords).
+        let o = s + 0.5 * m - hw;
+        let k = 0.5 * m_clear;
+        let h_bow = [
+            [-k, -o],
+            [o, -o],
+            [o, k],
+            [k, k],
+            [k, o],
+            [-o, o],
+            [-o, -k],
+            [-k, -k],
+        ];
+        let h_verts: Vec<Vec2> = h_bow
+            .into_iter()
+            .map(|[du, dv]| pt(0.5 * h + du, 0.5 * h + dv))
+            .collect();
+        let h_center = pt(0.5 * h, 0.5 * h);
+        out.push(Template::new(CellCandidate {
+            center: h_center,
+            outer_radius: radius_sq(&h_verts, h_center).sqrt(),
+            diameter: m_clear,
+            sides: 8,
+            vertices: h_verts,
+            ..Default::default()
+        }));
+
+        // 5. Vertical bowtie at diagonal (H/2, -H/2) (notches at NW and SE in diagonal coords).
+        let v_bow = [
+            [-o, -o],
+            [k, -o],
+            [k, -k],
+            [o, -k],
+            [o, o],
+            [-k, o],
+            [-k, k],
+            [-o, k],
+        ];
+        let v_verts: Vec<Vec2> = v_bow
+            .into_iter()
+            .map(|[du, dv]| pt(0.5 * h + du, -0.5 * h + dv))
+            .collect();
+        let v_center = pt(0.5 * h, -0.5 * h);
+        out.push(Template::new(CellCandidate {
+            center: v_center,
+            outer_radius: radius_sq(&v_verts, v_center).sqrt(),
+            diameter: m_clear,
+            sides: 8,
+            vertices: v_verts,
+            ..Default::default()
+        }));
+        return out;
+    }
+    if spec.is_plaid_diamond() {
+        // Plaid multi-bar diamond grid: in the 45-degree frame (u, v),
+        // each period `H = L + m*s + (m + 1)*web` repeats 1 big opening `L` plus
+        // `m` narrow strips `s = 0.30*L`, forming `(m + 1)^2` rectangular/diamond
+        // openings per centered-square unit cell with exact uniform rib width `web`.
+        let m = spec.cube_stripes.clamp(1, 8);
+        let mf = m as f64;
+        let h = r_eff;
+        let big_l = (h - (mf + 1.) * spec.web) / (1. + 0.30 * mf);
+        let small_s = 0.30 * big_l;
+        if big_l < 0.2 || small_s < 0.08 {
+            return vec![];
+        }
+        let mut intervals = Vec::with_capacity(m + 1);
+        intervals.push((-0.5 * big_l, 0.5 * big_l));
+        for k in 0..m {
+            let a = 0.5 * big_l + spec.web + k as f64 * (small_s + spec.web);
+            intervals.push((a, a + small_s));
+        }
+        let (sa, ca) = radians(spec.angle_deg + 45.).sin_cos();
+        let pt = |u: f64, v: f64| [u * ca - v * sa, u * sa + v * ca];
+        let mut out = Vec::with_capacity((m + 1) * (m + 1));
+        for &(u0, u1) in &intervals {
+            for &(v0, v1) in &intervals {
+                let verts = vec![pt(u0, v0), pt(u1, v0), pt(u1, v1), pt(u0, v1)];
+                let mut cell = free_poly(verts, (u1 - u0).min(v1 - v0));
+                cell.sides = 4;
+                out.push(Template::new(cell));
+            }
+        }
+        return out;
+    }
     if spec.shape == Seigaiha {
         return seigaiha::bands(r_eff, spec.web, spec.rings, spec.angle_deg)
+            .into_iter()
+            .map(Template::new)
+            .collect();
+    }
+    if spec.shape == Shippo {
+        return shippo::cells(r_eff, spec.web, spec.shippo_style, spec.angle_deg)
+            .into_iter()
+            .map(Template::new)
+            .collect();
+    }
+    if spec.is_lattice_quatrefoil() {
+        return quatrefoil::cells(r_eff, spec.web, spec.angle_deg)
             .into_iter()
             .map(Template::new)
             .collect();
@@ -611,6 +1154,9 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     if spec.is_gradient() {
         return gradient::generate(domain, spec, margin);
     }
+    if spec.is_packed() {
+        return packed::generate(domain, spec, margin);
+    }
     match spec.shape {
         Concentric => return concentric::generate(domain, spec, margin),
         Stripe => return stripe::generate(domain, spec, margin),
@@ -642,17 +1188,27 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
         if scale < 1. {
             grid.size = (grid.size * scale).max(0.4);
         }
-        if spec.shape == Kagome
+        if matches!(spec.shape, Kagome | IsometricCube)
             || paired
             || (matches!(spec.shape, Circle | Polygon) && spec.dot_grid == DotGrid::Hexagonal)
         {
             pitch_y = pitch_x * (3_f64.sqrt() / 2.);
+        } else if spec.shape == YChevron {
+            pitch_y = pitch_x / (2. * 3_f64.sqrt());
         } else if spec.shape == Seigaiha {
             pitch_y = pitch_x * 0.25;
-        } else if spec.shape == Diamond
+        } else if (spec.shape == Diamond && !spec.is_interlaced_diamond())
+            || (spec.shape == Shippo && spec.shippo_style == ShippoStyle::Classic)
+            || spec.is_striped_square()
+            || spec.is_lattice_quatrefoil()
             || (spec.shape == Quatrefoil && spec.dot_grid == DotGrid::Hexagonal)
         {
             pitch_y = pitch_x * 0.5;
+        } else if (spec.shape == Shippo && spec.shippo_style == ShippoStyle::Double)
+            || spec.is_interlaced_diamond()
+            || (spec.has_circle_gaps() && spec.dot_grid == DotGrid::Square)
+        {
+            pitch_y = pitch_x;
         }
     }
     let mut phase_x = 0.;
@@ -660,24 +1216,47 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     if spec.anchor_uv.is_none() && !spec.center_origin && aligned(90.) {
         let half_v = match spec.shape {
             Triangle | Kumiko => grid.size,
-            Diamond => grid.size * FRAC_1_SQRT_2,
-            Kagome => (pitch_y - grid.web).max(0.2) * 0.5,
+            Diamond if !grid.is_interlaced_diamond() && !grid.is_plaid_diamond() => {
+                grid.size * FRAC_1_SQRT_2
+            }
+            Diamond => (pitch_y - grid.web).max(0.2) * 0.5,
+            Kagome | IsometricCube => (pitch_y - grid.web).max(0.2) * 0.5,
+            YChevron => (2. * pitch_y - grid.web).max(0.2) * 0.5,
             Seigaiha => (pitch_x * 0.5 - grid.web).max(0.2) * 0.5,
+            Shippo => (pitch_y - grid.web).max(0.2) * 0.5,
+            Quatrefoil if grid.is_lattice_quatrefoil() => (pitch_y - grid.web).max(0.2) * 0.5,
             Polygon => grid.size * 0.5 / (PI / grid.sides.clamp(3, 16) as f64).cos(),
             _ => grid.size * 0.5,
         };
         phase_y = phase(height - 2. * margin, half_v, pitch_y);
         if !seamless {
             let half_u = if spec.shape == Slot {
-                grid.size * spec.slot_ratio.max(1.2) * 0.5
+                grid.size * spec.slot_ratio.max(1.0) * 0.5
             } else {
                 half_v
             };
-            phase_x = phase(width - 2. * margin, half_u, pitch_x);
+            let step_x = if spec.is_striped_square() {
+                pitch_y
+            } else {
+                pitch_x
+            };
+            phase_x = phase(width - 2. * margin, half_u, step_x);
         }
     }
-    let r_eff = if matches!(spec.shape, Kagome | Seigaiha) {
+    let r_eff = if spec.is_plaid_diamond() {
+        pitch_x * FRAC_1_SQRT_2
+    } else if (spec.shape == Shippo && spec.shippo_style == ShippoStyle::Double)
+        || spec.is_interlaced_diamond()
+        || spec.has_circle_gaps()
+    {
+        pitch_x
+    } else if matches!(spec.shape, Kagome | Seigaiha | Shippo | IsometricCube)
+        || spec.is_striped_square()
+        || spec.is_lattice_quatrefoil()
+    {
         pitch_x * 0.5
+    } else if spec.shape == YChevron {
+        pitch_x / 6.
     } else if seamless {
         pitch_x / (2. * 3_f64.sqrt())
     } else {
@@ -711,9 +1290,17 @@ pub fn generate_cells(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
     if seamless && let Some(anchor) = spec.anchor_uv {
         phase_x = anchor[0].rem_euclid(pitch_x);
     }
-    let partial = spec.clip != CellClip::Whole && spec.shape != Quatrefoil;
+    let partial =
+        spec.clip != CellClip::Whole && (spec.shape != Quatrefoil || spec.is_lattice_quatrefoil());
     let fits = |place_origin: Vec2, t: &Template| {
-        if spec.shape == Seigaiha {
+        if matches!(spec.shape, Seigaiha | Shippo | IsometricCube | YChevron)
+            || spec.is_striped_square()
+            || spec.is_interlaced_diamond()
+            || spec.is_plaid_diamond()
+            || spec.is_lattice_quatrefoil()
+            || spec.has_circle_gaps()
+            || (spec.shape == Slot && spec.stripe_end == StripeEnd::Square)
+        {
             let u0 = place_origin[0] + t.bbox.u_min;
             let u1 = place_origin[0] + t.bbox.u_max;
             let v0 = place_origin[1] + t.bbox.v_min;
@@ -953,7 +1540,19 @@ mod tests {
             [d.u_min, d.v_max],
         ];
         for shape in [
-            Kumiko, Kagome, Seigaiha, Triangle, Polygon, Square, Diamond, Circle, Slot, Stripe,
+            Kumiko,
+            Kagome,
+            IsometricCube,
+            YChevron,
+            Seigaiha,
+            Shippo,
+            Triangle,
+            Polygon,
+            Square,
+            Diamond,
+            Circle,
+            Slot,
+            Stripe,
             Quatrefoil,
         ] {
             for angle_deg in [0., 180.] {
@@ -1317,5 +1916,1183 @@ mod tests {
             .map(|&v| dot2(v, n))
             .fold(f64::INFINITY, f64::min);
         assert!((min_nb - max_c - spec.web).abs() < 1e-9);
+    }
+
+    #[test]
+    fn isometric_cube_maintains_exact_web_symmetry_and_stripes() {
+        let d = Domain2D {
+            u_min: -50.,
+            u_max: 50.,
+            v_min: -35.,
+            v_max: 35.,
+        };
+        let outer = [[-50., -35.], [50., -35.], [50., 35.], [-50., 35.]];
+
+        for stripes in [1usize, 6] {
+            let spec = GridSpec {
+                shape: CellShape::IsometricCube,
+                center_origin: true,
+                size: 6.,
+                web: 1.5,
+                cube_stripes: stripes,
+                corner_radius: 0.2,
+                ..Default::default()
+            };
+            let cells = generate_cells(d, &spec, 1.5);
+            assert!(!cells.is_empty(), "stripes={stripes}");
+            // Grab all cells belonging to the center cube lattice point (row=0, col=0, parity=false).
+            let cube: Vec<&CellCandidate> = cells
+                .iter()
+                .filter(|c| {
+                    c.lattice
+                        .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+                })
+                .collect();
+            assert_eq!(cube.len(), 3 * stripes, "stripes={stripes}");
+
+            // Every cell is a strictly CCW convex 4-gon with 3-fold rotational symmetry around [0, 0].
+            let rot120 = |p: Vec2| rot2(p, TAU / 3.);
+            for c in &cube {
+                assert_eq!(c.vertices.len(), 4);
+                assert!(poly_area2(&c.vertices) > 0.);
+                let target = rot120(c.center);
+                assert!(
+                    cube.iter().any(|o| dist_sq2(o.center, target) < 1e-9),
+                    "missing 120-deg partner for {:?}",
+                    c.center
+                );
+            }
+
+            // Check exact perpendicular web across the vertical cube rib (x = 0) between
+            // left face (k=1) and right face (k=2) of the center cube.
+            let left_max_x = cube
+                .iter()
+                .filter(|c| c.center[0] < -1e-6 && c.center[1] < 0.)
+                .flat_map(|c| c.vertices.iter().map(|p| p[0]))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let right_min_x = cube
+                .iter()
+                .filter(|c| c.center[0] > 1e-6 && c.center[1] < 0.)
+                .flat_map(|c| c.vertices.iter().map(|p| p[0]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                ((right_min_x - left_max_x) - spec.web).abs() < 1e-9,
+                "stripes={stripes}: vertical rib web {} vs {}",
+                right_min_x - left_max_x,
+                spec.web
+            );
+
+            // For stripes=6, check internal stripe width = size/stripes and internal gap = web
+            // on the vertical-striped right face (k=2, stripes stacked along +30 deg, normal = [1, 0]).
+            if stripes > 1 {
+                let mut right_stripes: Vec<(f64, f64)> = cube
+                    .iter()
+                    .filter(|c| c.center[0] > 1e-6 && c.center[1] < 0.)
+                    .map(|c| {
+                        let x0 = c
+                            .vertices
+                            .iter()
+                            .map(|p| p[0])
+                            .fold(f64::INFINITY, f64::min);
+                        let x1 = c
+                            .vertices
+                            .iter()
+                            .map(|p| p[0])
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        (x0, x1)
+                    })
+                    .collect();
+                assert_eq!(right_stripes.len(), stripes);
+                right_stripes.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let expected_w = spec.size / stripes as f64;
+                for &(x0, x1) in &right_stripes {
+                    assert!(
+                        ((x1 - x0) - expected_w).abs() < 1e-9,
+                        "stripe width {} vs {expected_w}",
+                        x1 - x0
+                    );
+                }
+                for pair in right_stripes.windows(2) {
+                    let gap = pair[1].0 - pair[0].1;
+                    assert!(
+                        (gap - spec.web).abs() < 1e-9,
+                        "internal stripe web {gap} vs {}",
+                        spec.web
+                    );
+                }
+            }
+
+            // Clipping across Snap, Free, Whole + exact-arc corner rounding.
+            for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+                let s = GridSpec { clip, ..spec };
+                let mut clipped =
+                    clip_cells_to_boundary(generate_cells(d, &s, 1.5), &outer, &[], &s, 1.5, false);
+                assert!(!clipped.is_empty(), "stripes={stripes}, clip={clip:?}");
+                apply_corner_radius(&mut clipped, &s);
+                assert!(
+                    clipped
+                        .iter()
+                        .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.),
+                    "stripes={stripes}, clip={clip:?}: expected rounded arc outlines"
+                );
+            }
+        }
+
+        // Seamless 360-degree cylinder periodicity with stripes = 6.
+        let w = TAU * 50.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 60.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let spec = GridSpec {
+            shape: CellShape::IsometricCube,
+            cube_stripes: 6,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let cols = (w / lattice_pitch(&spec).pitch_x).round().max(3.) as usize;
+        let cells = clip_cells_to_boundary(
+            generate_cells(cyl, &spec, 1.5),
+            &rect,
+            &[],
+            &spec,
+            1.5,
+            true,
+        );
+        assert!(!cells.is_empty());
+        assert_eq!(cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn y_chevron_maintains_exact_web_symmetry_clip_split_and_fillet() {
+        let spec = GridSpec {
+            shape: CellShape::YChevron,
+            center_origin: true,
+            size: 6.,
+            web: 1.5,
+            corner_radius: 0.3,
+            ..Default::default()
+        };
+        let d = Domain2D {
+            u_min: -50.,
+            u_max: 50.,
+            v_min: -35.,
+            v_max: 35.,
+        };
+        let cells = generate_cells(d, &spec, 1.5);
+        let group: Vec<&CellCandidate> = cells
+            .iter()
+            .filter(|c| {
+                c.lattice
+                    .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+            })
+            .collect();
+        assert_eq!(group.len(), 3);
+
+        // Exact 120-deg symmetry, CCW winding, and strictly interior `center`.
+        let rot120 = |p: Vec2| rot2(p, TAU / 3.);
+        for c in &group {
+            assert_eq!(c.vertices.len(), 6);
+            assert!(poly_area2(&c.vertices) > 0.);
+            assert!(
+                point_in_poly2(&c.vertices, c.center),
+                "chevron center {:?} must lie strictly inside polygon",
+                c.center
+            );
+            let target = rot120(c.center);
+            assert!(
+                group.iter().any(|o| dist_sq2(o.center, target) < 1e-9),
+                "missing 120-deg partner for {:?}",
+                c.center
+            );
+        }
+
+        // Exact perpendicular rib width `web` across the vertical stem (x = 0)
+        // between lower-left (k=1) and lower-right (k=2) chevrons.
+        let left_max_x = group
+            .iter()
+            .filter(|c| c.center[0] < -1e-6)
+            .flat_map(|c| c.vertices.iter().map(|p| p[0]))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let right_min_x = group
+            .iter()
+            .filter(|c| c.center[0] > 1e-6)
+            .flat_map(|c| c.vertices.iter().map(|p| p[0]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            ((right_min_x - left_max_x) - spec.web).abs() < 1e-9,
+            "vertical rib web {} vs {}",
+            right_min_x - left_max_x,
+            spec.web
+        );
+
+        // Clipping with outer rectangle + interior hole across all clip modes, plus
+        // corner rounding (must emit both convex '+' and reflex '-' bulge arcs).
+        let outer = [[-50., -35.], [50., -35.], [50., 35.], [-50., 35.]];
+        let holes = [vec![[6., 6.], [6., -6.], [-6., -6.], [-6., 6.]]];
+        for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+            let s = GridSpec { clip, ..spec };
+            let mut clipped =
+                clip_cells_to_boundary(generate_cells(d, &s, 1.5), &outer, &holes, &s, 1.5, false);
+            assert!(!clipped.is_empty(), "clip={clip:?}");
+            for c in &clipped {
+                assert!(poly_area2(&c.vertices) > 0.);
+                assert!(point_in_poly2(&c.vertices, c.center));
+            }
+            apply_corner_radius(&mut clipped, &s);
+            assert!(
+                clipped
+                    .iter()
+                    .any(|c| c.arc_outline.iter().any(|&(_, b)| b > 0.05)
+                        && c.arc_outline.iter().any(|&(_, b)| b < -0.05)),
+                "clip={clip:?}: expected both convex (+) and reflex (-) fillet arcs"
+            );
+            assert!(clipped.iter().all(|c| cell_area(c) > 0.));
+        }
+
+        // Oversized corner radius clamps cleanly without collapsing area.
+        let mut big_r = group[0].clone();
+        fillet::round_cell_corners(&mut big_r, 5.0);
+        assert!(!big_r.arc_outline.is_empty());
+        assert!(cell_area(&big_r) > 0.);
+    }
+
+    #[test]
+    fn slot_square_end_style_produces_brick_bond_and_supports_corner_radius() {
+        let spec = GridSpec {
+            shape: CellShape::Slot,
+            dot_grid: DotGrid::Hexagonal,
+            stripe_end: StripeEnd::Square,
+            slot_ratio: 2.0,
+            size: 6.0,
+            web: 1.5,
+            corner_radius: 1.0,
+            ..Default::default()
+        };
+        assert!(spec.supports_corner_radius());
+        let d = Domain2D {
+            u_min: -40.,
+            u_max: 40.,
+            v_min: -20.,
+            v_max: 20.,
+        };
+        let mut cells = generate_cells(d, &spec, 1.5);
+        assert!(!cells.is_empty());
+        let first = &cells[0];
+        assert_eq!(first.kind, CellKind::FreePoly);
+        assert_eq!(first.vertices.len(), 4);
+        assert!((poly_area2(&first.vertices) - 72.0).abs() < 1e-9);
+
+        // Verify half-brick stagger between adjacent rows and exact horizontal/vertical web.
+        let lat0 = first.lattice.unwrap();
+        let next_col = cells
+            .iter()
+            .find(|c| {
+                c.lattice.is_some_and(|l| {
+                    l.parity == lat0.parity && l.row == lat0.row && l.col == lat0.col + 1
+                })
+            })
+            .expect("horizontal neighbor");
+        assert!((next_col.center[0] - first.center[0] - 13.5).abs() < 1e-9);
+        assert!((next_col.center[1] - first.center[1]).abs() < 1e-9);
+
+        let next_row = cells
+            .iter()
+            .find(|c| {
+                c.lattice.is_some_and(|l| {
+                    l.parity != lat0.parity && (c.center[1] - first.center[1] - 7.5).abs() < 1e-6
+                })
+            })
+            .expect("staggered row neighbor");
+        let dx = (next_row.center[0] - first.center[0]).rem_euclid(13.5);
+        assert!(
+            (dx - 6.75).abs() < 1e-9,
+            "expected half-brick stagger 6.75, got {dx}"
+        );
+
+        // Corner rounding produces exact quarter-circle arcs and exact area.
+        apply_corner_radius(&mut cells, &spec);
+        let expected_area = 72.0 - (4.0 - PI) * 1.0;
+        assert!((cell_area(&cells[0]) - expected_area).abs() < 1e-6);
+
+        // slot_ratio = 1.0 gives exact staggered squares, and narrow-height Whole clip uses bbox.
+        let sq_brick = GridSpec {
+            slot_ratio: 1.0,
+            clip: CellClip::Whole,
+            ..spec
+        };
+        let narrow = Domain2D {
+            u_min: -30.,
+            u_max: 30.,
+            v_min: -5.,
+            v_max: 5.,
+        };
+        let whole_cells = generate_cells(narrow, &sq_brick, 1.5);
+        assert!(!whole_cells.is_empty());
+        assert!((poly_area2(&whole_cells[0].vertices) - 36.0).abs() < 1e-9);
+
+        // Rectangular brick in a strip narrower than 2*outer_radius still fits in Whole mode.
+        let rect_whole = GridSpec {
+            clip: CellClip::Whole,
+            ..spec
+        };
+        let strip = Domain2D {
+            u_min: -40.,
+            u_max: 40.,
+            v_min: -5.0,
+            v_max: 5.0,
+        };
+        assert!(!generate_cells(strip, &rect_whole, 1.5).is_empty());
+    }
+
+    #[test]
+    fn striped_square_basketweave_preserves_fixed_side_web_and_alternation() {
+        let d = Domain2D {
+            u_min: -50.,
+            u_max: 50.,
+            v_min: -40.,
+            v_max: 40.,
+        };
+        let outer = [[-50., -40.], [50., -40.], [50., 40.], [-50., 40.]];
+        let size = 16.0;
+        let web = 1.5;
+        let n = 4usize;
+        let tile_pitch = size + web; // 17.5
+        let expected_slot_w = (size - (n - 1) as f64 * web) / n as f64; // 2.875
+
+        // 1. Rounded basketweave slots (exact semicircular capsules).
+        let rounded = GridSpec {
+            shape: CellShape::Square,
+            size,
+            web,
+            cube_stripes: n,
+            stripe_end: StripeEnd::Rounded,
+            ..Default::default()
+        };
+        assert!(!rounded.supports_corner_radius());
+        let cells = generate_cells(d, &rounded, 1.5);
+        assert!(!cells.is_empty());
+
+        // Unit cell at (row=0, col=0, parity=false) has 4 horizontal + 4 vertical slots.
+        let unit: Vec<&CellCandidate> = cells
+            .iter()
+            .filter(|c| {
+                c.lattice
+                    .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+            })
+            .collect();
+        assert_eq!(unit.len(), 2 * n);
+        let horiz: Vec<&CellCandidate> = unit
+            .iter()
+            .copied()
+            .filter(|c| (c.angle_deg.rem_euclid(180.)).abs() < 1e-6)
+            .collect();
+        let vert: Vec<&CellCandidate> = unit
+            .iter()
+            .copied()
+            .filter(|c| (c.angle_deg.rem_euclid(180.) - 90.).abs() < 1e-6)
+            .collect();
+        assert_eq!(horiz.len(), n);
+        assert_eq!(vert.len(), n);
+
+        // Exact slot width, exact fixed tile length = size, exact internal & inter-tile web.
+        let mut h_ys: Vec<f64> = horiz.iter().map(|c| c.center[1]).collect();
+        h_ys.sort_by(f64::total_cmp);
+        for c in &horiz {
+            assert_eq!(c.kind, CellKind::Slot);
+            assert!((c.diameter - expected_slot_w).abs() < 1e-9);
+            assert!((2. * c.slot_half_len + c.diameter - size).abs() < 1e-9);
+        }
+        for pair in h_ys.windows(2) {
+            let gap = (pair[1] - pair[0]) - expected_slot_w;
+            assert!((gap - web).abs() < 1e-9, "internal gap {gap} vs {web}");
+        }
+        let h_max_x = horiz[0].center[0] + size * 0.5;
+        let v_min_x = vert
+            .iter()
+            .map(|c| c.center[0] - expected_slot_w * 0.5)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            ((v_min_x - h_max_x) - web).abs() < 1e-9,
+            "inter-tile horizontal web {} vs {web}",
+            v_min_x - h_max_x
+        );
+
+        // Checkerboard check: directly above Tile 0 (horizontal) sits a vertical tile (shifted by +tile_pitch in Y).
+        let h_center = [horiz[0].center[0], (h_ys[0] + h_ys[n - 1]) * 0.5];
+        let above_vert = cells
+            .iter()
+            .filter(|c| {
+                (c.angle_deg.rem_euclid(180.) - 90.).abs() < 1e-6
+                    && (c.center[1] - (h_center[1] + tile_pitch)).abs() < 1e-6
+                    && (c.center[0] - h_center[0]).abs() < size * 0.5
+            })
+            .count();
+        assert_eq!(
+            above_vert, n,
+            "expected vertical tile directly above horizontal tile"
+        );
+
+        // Clipping across Snap, Free, Whole preserves non-empty valid cells.
+        for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+            let s = GridSpec { clip, ..rounded };
+            let clipped =
+                clip_cells_to_boundary(generate_cells(d, &s, 1.5), &outer, &[], &s, 1.5, false);
+            assert!(!clipped.is_empty(), "rounded clip={clip:?}");
+            assert!(clipped.iter().all(|c| cell_area(c) > 0.));
+        }
+
+        // 2. Square-ended basketweave slots + corner_radius support.
+        let squared = GridSpec {
+            stripe_end: StripeEnd::Square,
+            corner_radius: 0.4,
+            ..rounded
+        };
+        assert!(squared.supports_corner_radius());
+        let mut sq_cells = clip_cells_to_boundary(
+            generate_cells(d, &squared, 1.5),
+            &outer,
+            &[],
+            &squared,
+            1.5,
+            false,
+        );
+        assert!(!sq_cells.is_empty());
+        assert!(sq_cells.iter().all(|c| c.kind == CellKind::FreePoly));
+        apply_corner_radius(&mut sq_cells, &squared);
+        assert!(sq_cells.iter().all(|c| !c.arc_outline.is_empty()));
+
+        // 3. Seamless 360-degree cylinder periodicity with even tile alternation.
+        let w = TAU * 50.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 60.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let cyl_spec = GridSpec {
+            wrap_width: Some(w),
+            ..rounded
+        };
+        let cols = (w / lattice_pitch(&cyl_spec).pitch_x).round().max(3.) as usize;
+        let cyl_cells = clip_cells_to_boundary(
+            generate_cells(cyl, &cyl_spec, 1.5),
+            &rect,
+            &[],
+            &cyl_spec,
+            1.5,
+            true,
+        );
+        assert!(!cyl_cells.is_empty());
+        assert_eq!(cyl_cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn shippo_tiles_with_exact_arcs_mirror_symmetry_and_clean_clipping() {
+        let size = 6.0;
+        let web = 1.5;
+        for style in [ShippoStyle::Classic, ShippoStyle::Double] {
+            let r = shippo::radius(size, web, style);
+            let half = 2. * r + 2.0;
+            let d = Domain2D {
+                u_min: -half,
+                u_max: half,
+                v_min: -half,
+                v_max: half,
+            };
+            let outer = [[-half, -half], [half, -half], [half, half], [-half, half]];
+            let spec = GridSpec {
+                shape: CellShape::Shippo,
+                shippo_style: style,
+                center_origin: true,
+                size,
+                web,
+                ..Default::default()
+            };
+            assert!(!spec.supports_corner_radius());
+            assert!(spec.centered_motif());
+
+            for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+                let s = GridSpec { clip, ..spec };
+                let kept =
+                    clip_cells_to_boundary(generate_cells(d, &s, 2.0), &outer, &[], &s, 2.0, false);
+                assert!(!kept.is_empty(), "shippo {style:?} clip={clip:?}");
+                for c in &kept {
+                    assert!(
+                        c.arc_outline.len() >= 3,
+                        "shippo {style:?} clip={clip:?}: exact arcs"
+                    );
+                    assert!(
+                        cell_area(c) > 0.,
+                        "shippo {style:?} clip={clip:?}: positive area"
+                    );
+                    for target in [[-c.center[0], c.center[1]], [c.center[0], -c.center[1]]] {
+                        assert!(
+                            kept.iter().any(|o| dist_sq2(o.center, target) < 1e-6),
+                            "shippo {style:?} clip={clip:?}: missing mirror partner for {:?} at {:?}",
+                            c.center,
+                            target
+                        );
+                    }
+                }
+            }
+
+            // Seamless 360-degree cylinder periodicity.
+            let w = TAU * 50.;
+            let cyl = Domain2D {
+                u_min: -w * 0.5,
+                u_max: w * 0.5,
+                v_min: 0.,
+                v_max: 60.,
+            };
+            let rect = [
+                [cyl.u_min, cyl.v_min],
+                [cyl.u_max, cyl.v_min],
+                [cyl.u_max, cyl.v_max],
+                [cyl.u_min, cyl.v_max],
+            ];
+            let cyl_spec = GridSpec {
+                wrap_width: Some(w),
+                ..spec
+            };
+            let cols = (w / lattice_pitch(&cyl_spec).pitch_x).round().max(3.) as usize;
+            let cyl_cells = clip_cells_to_boundary(
+                generate_cells(cyl, &cyl_spec, 1.5),
+                &rect,
+                &[],
+                &cyl_spec,
+                1.5,
+                true,
+            );
+            assert!(!cyl_cells.is_empty(), "shippo {style:?} cylinder");
+            assert_eq!(cyl_cells.len() % cols, 0, "shippo {style:?} cylinder cols");
+        }
+    }
+
+    #[test]
+    fn circle_gap_holes_add_exact_star_or_circle_interstitials_with_constant_web() {
+        let d = Domain2D {
+            u_min: -35.,
+            u_max: 35.,
+            v_min: -35.,
+            v_max: 35.,
+        };
+        let outer = [[-35., -35.], [35., -35.], [35., 35.], [-35., 35.]];
+
+        // 1. Square layout with concave 4-pointed star gaps.
+        let sq_star = GridSpec {
+            shape: CellShape::Circle,
+            dot_grid: DotGrid::Square,
+            gap_holes: GapHoles::Star,
+            center_origin: true,
+            size: 8.0,
+            web: 1.2,
+            ..Default::default()
+        };
+        let cells = generate_cells(d, &sq_star, 1.5);
+        let unit: Vec<&CellCandidate> = cells
+            .iter()
+            .filter(|c| c.lattice.is_some_and(|l| l.row == 0 && l.col == 0))
+            .collect();
+        assert_eq!(unit.len(), 2);
+        let main = unit[0];
+        let star = unit[1];
+        assert_eq!(main.kind, CellKind::Circle);
+        assert_eq!(star.kind, CellKind::FreePoly);
+        assert_eq!(star.arc_outline.len(), 4);
+        assert!(star.arc_outline.iter().all(|&(_, b)| b < 0.));
+        // Concentric rib width from main circle [0, 0] to star arc equals exact `web`.
+        let r_star_arc = len2(sub2(star.arc_outline[2].0, main.center));
+        assert!(
+            ((r_star_arc - main.diameter * 0.5) - sq_star.web).abs() < 1e-9,
+            "square star web {} vs {}",
+            r_star_arc - main.diameter * 0.5,
+            sq_star.web
+        );
+
+        // 2. Square layout with small circle gaps.
+        let sq_circ = GridSpec {
+            gap_holes: GapHoles::Circle,
+            ..sq_star
+        };
+        let c_cells = generate_cells(d, &sq_circ, 1.5);
+        let c_unit: Vec<&CellCandidate> = c_cells
+            .iter()
+            .filter(|c| c.lattice.is_some_and(|l| l.row == 0 && l.col == 0))
+            .collect();
+        assert_eq!(c_unit.len(), 2);
+        assert_eq!(c_unit[1].kind, CellKind::Circle);
+        let dist = len2(sub2(c_unit[1].center, c_unit[0].center));
+        let gap = dist - (c_unit[0].diameter + c_unit[1].diameter) * 0.5;
+        assert!((gap - sq_circ.web).abs() < 1e-9, "gap circle web {gap}");
+
+        // 3. Hexagonal layout with 3-pointed star gaps (size large enough to open triangular gap).
+        let hex_star = GridSpec {
+            dot_grid: DotGrid::Hexagonal,
+            size: 12.0,
+            web: 1.5,
+            ..sq_star
+        };
+        let h_cells = generate_cells(d, &hex_star, 1.5);
+        let h_unit: Vec<&CellCandidate> = h_cells
+            .iter()
+            .filter(|c| {
+                c.lattice
+                    .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+            })
+            .collect();
+        assert_eq!(h_unit.len(), 3);
+        assert_eq!(h_unit[1].arc_outline.len(), 3);
+        assert_eq!(h_unit[2].arc_outline.len(), 3);
+        let r_tri_arc = len2(sub2(h_unit[1].arc_outline[0].0, h_unit[0].center));
+        assert!(
+            ((r_tri_arc - h_unit[0].diameter * 0.5) - hex_star.web).abs() < 1e-9,
+            "hex star web {} vs {}",
+            r_tri_arc - h_unit[0].diameter * 0.5,
+            hex_star.web
+        );
+
+        // 4. Clipping preserves both main circles and interstitials, plus seamless cylinder symmetry.
+        for spec in [sq_star, sq_circ, hex_star] {
+            let kept = clip_cells_to_boundary(
+                generate_cells(d, &spec, 1.5),
+                &outer,
+                &[],
+                &spec,
+                1.5,
+                false,
+            );
+            assert!(kept.len() > 10);
+            let w = TAU * 50.;
+            let cyl = Domain2D {
+                u_min: -w * 0.5,
+                u_max: w * 0.5,
+                v_min: 0.,
+                v_max: 50.,
+            };
+            let rect = [
+                [cyl.u_min, cyl.v_min],
+                [cyl.u_max, cyl.v_min],
+                [cyl.u_max, cyl.v_max],
+                [cyl.u_min, cyl.v_max],
+            ];
+            let cyl_spec = GridSpec {
+                wrap_width: Some(w),
+                ..spec
+            };
+            let cols = (w / lattice_pitch(&cyl_spec).pitch_x).round().max(3.) as usize;
+            let cyl_cells = clip_cells_to_boundary(
+                generate_cells(cyl, &cyl_spec, 1.5),
+                &rect,
+                &[],
+                &cyl_spec,
+                1.5,
+                true,
+            );
+            assert!(!cyl_cells.is_empty());
+            assert_eq!(cyl_cells.len() % cols, 0);
+        }
+    }
+
+    #[test]
+    fn orthogonal_ice_ray_generates_l_fretwork_with_exact_web_clip_and_fillet() {
+        let d = Domain2D {
+            u_min: -36.,
+            u_max: 36.,
+            v_min: -36.,
+            v_max: 36.,
+        };
+        let disc: Vec<Vec2> = (0..64)
+            .map(|i| {
+                let (s, c) = (i as f64 * TAU / 64.).sin_cos();
+                [36. * c, 36. * s]
+            })
+            .collect();
+        let spec = GridSpec {
+            shape: CellShape::IceRay,
+            ice_style: IceStyle::Orthogonal,
+            size: 5.0,
+            web: 1.5,
+            irregularity: 0.7,
+            corner_radius: 0.4,
+            seed: 42,
+            ..Default::default()
+        };
+        assert!(spec.supports_corner_radius());
+        let raw = generate_cells(d, &spec, 2.5);
+        assert!(raw.len() > 15);
+        // Should produce concave L/Z/T fretwork polygons (6+ vertices) alongside bars/squares.
+        assert!(
+            raw.iter().any(|c| c.vertices.len() >= 6),
+            "expected concave L-shaped polyominoes"
+        );
+        for c in &raw {
+            assert!(poly_area2(&c.vertices) > 0., "strictly CCW");
+            assert!(
+                point_in_poly2(&c.vertices, c.center),
+                "center must lie inside concave cell"
+            );
+            // Every edge is strictly axis-aligned (0 or 90 deg) when angle_deg == 0.
+            for (a, b) in edges2(&c.vertices) {
+                let [dx, dy] = sub2(b, a);
+                assert!(
+                    dx.abs() < 1e-9 || dy.abs() < 1e-9,
+                    "non-orthogonal edge ({dx}, {dy})"
+                );
+            }
+        }
+
+        // Concave circular rim clipping + corner rounding.
+        let mut clipped = clip_cells_to_boundary(raw, &disc, &[], &spec, 2.5, false);
+        assert!(clipped.len() > 10);
+        for c in &clipped {
+            assert!(poly_area2(&c.vertices) > 0.);
+            assert!(point_in_poly2(&c.vertices, c.center));
+        }
+        apply_corner_radius(&mut clipped, &spec);
+        assert!(
+            clipped
+                .iter()
+                .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.)
+        );
+
+        // Seamless cylinder wrap produces valid cells inside [-w/2, w/2) and bounds
+        // circumferential span so SolidCraft's cylinder emboss never rejects wide L/bar profiles.
+        for (radius, seed) in [(15., 0), (15., 1), (15., 4), (15., 5), (40., 42)] {
+            let w = TAU * radius;
+            let cyl = Domain2D {
+                u_min: -w * 0.5,
+                u_max: w * 0.5,
+                v_min: 0.,
+                v_max: 40.,
+            };
+            let cyl_spec = GridSpec {
+                size: 6.0,
+                web: 1.5,
+                seed,
+                wrap_width: Some(w),
+                ..spec
+            };
+            let cyl_cells = generate_cells(cyl, &cyl_spec, 1.5);
+            assert!(!cyl_cells.is_empty());
+            for c in &cyl_cells {
+                assert!(c.center[0] >= -w * 0.5 - 1e-6 && c.center[0] < w * 0.5 + 1e-6);
+                let b = bounds(&c.vertices);
+                assert!(
+                    b.u_max - b.u_min <= 1.15 * radius + 0.05,
+                    "r={radius} seed={seed}: circumferential span {} > {}",
+                    b.u_max - b.u_min,
+                    1.15 * radius
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interlaced_diamond_maintains_exact_web_symmetry_clip_and_fillet() {
+        let size = 6.0;
+        let web = 1.5;
+        let spec = GridSpec {
+            shape: CellShape::Diamond,
+            diamond_style: DiamondStyle::Interlaced,
+            diamond_ratio: 0.5,
+            center_origin: true,
+            size,
+            web,
+            corner_radius: 0.25,
+            ..Default::default()
+        };
+        assert!(spec.supports_corner_radius());
+        assert!(spec.centered_motif());
+
+        let d = Domain2D {
+            u_min: -45.,
+            u_max: 45.,
+            v_min: -45.,
+            v_max: 45.,
+        };
+        let outer = [[-45., -45.], [45., -45.], [45., 45.], [-45., 45.]];
+        let raw = generate_cells(d, &spec, 1.5);
+        let unit: Vec<&CellCandidate> = raw
+            .iter()
+            .filter(|c| c.lattice.is_some_and(|l| l.row == 0 && l.col == 0))
+            .collect();
+        assert_eq!(unit.len(), 8);
+        let short_cross = unit[0];
+        let small1 = unit[1];
+        let long_cross = unit[5];
+        let h_bow = unit[6];
+        let v_bow = unit[7];
+        assert_eq!(short_cross.vertices.len(), 12);
+        assert_eq!(small1.vertices.len(), 4);
+        assert_eq!(long_cross.vertices.len(), 12);
+        assert_eq!(h_bow.vertices.len(), 8);
+        assert_eq!(v_bow.vertices.len(), 8);
+        for c in &unit {
+            assert!(poly_area2(&c.vertices) > 0.);
+            assert!(point_in_poly2(&c.vertices, c.center));
+        }
+
+        // Verify exact perpendicular rib width `web` along +45 deg between short cross and long cross,
+        // and between small diamond and horizontal bowtie.
+        let diag_u = [FRAC_1_SQRT_2, FRAC_1_SQRT_2];
+        let short_max_u = short_cross
+            .vertices
+            .iter()
+            .map(|&p| dot2(p, diag_u))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let long_min_u = long_cross
+            .vertices
+            .iter()
+            .map(|&p| dot2(p, diag_u))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            ((long_min_u - short_max_u) - web).abs() < 1e-9,
+            "short-to-long cross rib {} vs {web}",
+            long_min_u - short_max_u
+        );
+        let small_max_u = small1
+            .vertices
+            .iter()
+            .map(|&p| dot2(p, diag_u))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let bow_notch_u = dot2(h_bow.vertices[7], diag_u);
+        assert!(
+            ((bow_notch_u - small_max_u) - web).abs() < 1e-9,
+            "small-to-bowtie notch rib {} vs {web}",
+            bow_notch_u - small_max_u
+        );
+
+        // Clip across Snap/Free/Whole + circular rim + corner rounding.
+        for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+            let s = GridSpec { clip, ..spec };
+            let mut kept =
+                clip_cells_to_boundary(generate_cells(d, &s, 1.5), &outer, &[], &s, 1.5, false);
+            assert!(kept.len() > 12, "clip={clip:?}");
+            apply_corner_radius(&mut kept, &s);
+            assert!(
+                kept.iter()
+                    .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.)
+            );
+        }
+
+        // Seamless 360-degree cylinder periodicity.
+        let w = TAU * 50.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 60.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let cyl_spec = GridSpec {
+            wrap_width: Some(w),
+            ..spec
+        };
+        let cols = (w / lattice_pitch(&cyl_spec).pitch_x).round().max(3.) as usize;
+        let cyl_cells = clip_cells_to_boundary(
+            generate_cells(cyl, &cyl_spec, 1.5),
+            &rect,
+            &[],
+            &cyl_spec,
+            1.5,
+            true,
+        );
+        assert!(!cyl_cells.is_empty());
+        assert_eq!(cyl_cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn quatrefoil_lattice_tiles_with_exact_arcs_mirror_symmetry_and_clean_clipping() {
+        let size = 6.0;
+        let web = 1.5;
+        let s_grid = quatrefoil::spacing(size, web);
+        let half = 2. * s_grid + 2.0;
+        let d = Domain2D {
+            u_min: -half,
+            u_max: half,
+            v_min: -half,
+            v_max: half,
+        };
+        let outer = [[-half, -half], [half, -half], [half, half], [-half, half]];
+        let spec = GridSpec {
+            shape: CellShape::Quatrefoil,
+            quatrefoil_style: QuatrefoilStyle::Lattice,
+            center_origin: true,
+            size,
+            web,
+            ..Default::default()
+        };
+        assert!(!spec.supports_corner_radius());
+        assert!(spec.centered_motif());
+        assert!(!spec.is_fibonacci());
+        assert!(!spec.is_gradient());
+
+        for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+            let s = GridSpec { clip, ..spec };
+            let kept =
+                clip_cells_to_boundary(generate_cells(d, &s, 2.0), &outer, &[], &s, 2.0, false);
+            assert!(!kept.is_empty(), "quatrefoil lattice clip={clip:?}");
+            for c in &kept {
+                assert!(
+                    c.arc_outline.len() >= 3,
+                    "quatrefoil lattice clip={clip:?}: exact arcs"
+                );
+                assert!(
+                    cell_area(c) > 0.,
+                    "quatrefoil lattice clip={clip:?}: positive area"
+                );
+                for target in [[-c.center[0], c.center[1]], [c.center[0], -c.center[1]]] {
+                    assert!(
+                        kept.iter().any(|o| dist_sq2(o.center, target) < 1e-6),
+                        "quatrefoil lattice clip={clip:?}: missing mirror partner for {:?} at {:?}",
+                        c.center,
+                        target
+                    );
+                }
+            }
+        }
+
+        // Seamless 360-degree cylinder periodicity.
+        let w = TAU * 50.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 60.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let cyl_spec = GridSpec {
+            wrap_width: Some(w),
+            ..spec
+        };
+        let cols = (w / lattice_pitch(&cyl_spec).pitch_x).round().max(3.) as usize;
+        let cyl_cells = clip_cells_to_boundary(
+            generate_cells(cyl, &cyl_spec, 1.5),
+            &rect,
+            &[],
+            &cyl_spec,
+            1.5,
+            true,
+        );
+        assert!(!cyl_cells.is_empty());
+        assert_eq!(cyl_cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn striped_ice_ray_subdivides_polygons_with_thicker_macro_ribs_and_clean_clipping() {
+        let size = 18.0;
+        let web = 1.0;
+        let base_spec = GridSpec {
+            shape: CellShape::IceRay,
+            ice_style: IceStyle::Classic,
+            size,
+            web,
+            seed: 7,
+            irregularity: 0.65,
+            ..Default::default()
+        };
+        let striped_spec = GridSpec {
+            cube_stripes: 6,
+            corner_radius: 0.25,
+            ..base_spec
+        };
+        assert!(!base_spec.is_striped_ice_ray());
+        assert!(striped_spec.is_striped_ice_ray());
+        assert!(striped_spec.supports_corner_radius());
+
+        let r = 45.0;
+        let d = Domain2D {
+            u_min: -r,
+            u_max: r,
+            v_min: -r,
+            v_max: r,
+        };
+        let circle: Vec<Vec2> = (0..64)
+            .map(|i| {
+                let (s, c) = (i as f64 * TAU / 64.).sin_cos();
+                [r * c, r * s]
+            })
+            .collect();
+
+        let solid = generate_cells(d, &base_spec, 2.0);
+        let raw_stripes = generate_cells(d, &striped_spec, 2.0);
+        assert!(
+            raw_stripes.len() > solid.len() * 3,
+            "expected multiple stripes per ice-ray polygon: {} vs {}",
+            raw_stripes.len(),
+            solid.len()
+        );
+        for c in &raw_stripes {
+            assert!(poly_area2(&c.vertices) > 0.);
+            assert!(point_in_poly2(&c.vertices, c.center));
+        }
+
+        // Clip cleanly to a circular disc (as in louvered ice-ray grilles) + exact-arc corner radius.
+        let mut clipped =
+            clip_cells_to_boundary(raw_stripes, &circle, &[], &striped_spec, 2.0, false);
+        assert!(clipped.len() > solid.len() * 2);
+        apply_corner_radius(&mut clipped, &striped_spec);
+        assert!(
+            clipped
+                .iter()
+                .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.)
+        );
+
+        // Seamless cylinder wrap generates non-empty valid stripe cells.
+        let w = TAU * 40.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 50.,
+        };
+        let cyl_spec = GridSpec {
+            wrap_width: Some(w),
+            ..striped_spec
+        };
+        let cyl_cells = generate_cells(cyl, &cyl_spec, 2.0);
+        assert!(!cyl_cells.is_empty());
+        assert!(cyl_cells.iter().all(|c| poly_area2(&c.vertices) > 0.));
+    }
+
+    #[test]
+    fn plaid_diamond_preserves_exact_web_symmetry_clip_fillet_and_cylinder_wrap() {
+        let size = 8.0;
+        let web = 1.0;
+        let spec = GridSpec {
+            shape: CellShape::Diamond,
+            diamond_style: DiamondStyle::Plaid,
+            cube_stripes: 3,
+            center_origin: true,
+            size,
+            web,
+            corner_radius: 0.25,
+            ..Default::default()
+        };
+        assert!(spec.is_plaid_diamond());
+        assert!(spec.supports_corner_radius());
+        assert!(spec.centered_motif());
+
+        let half = 45.0;
+        let d = Domain2D {
+            u_min: -half,
+            u_max: half,
+            v_min: -half,
+            v_max: half,
+        };
+        let outer = [[-half, -half], [half, -half], [half, half], [-half, half]];
+        let raw = generate_cells(d, &spec, 1.5);
+        let unit: Vec<&CellCandidate> = raw
+            .iter()
+            .filter(|c| {
+                c.lattice
+                    .is_some_and(|l| l.row == 0 && l.col == 0 && !l.parity)
+            })
+            .collect();
+        // 1 big diamond + 6 narrow rectangles + 9 (3x3) tiny diamonds = 16 openings.
+        assert_eq!(unit.len(), 16);
+        let big = unit[0];
+        let rect0 = unit[1];
+        let tiny0 = unit[5];
+        let diag_u = [FRAC_1_SQRT_2, FRAC_1_SQRT_2];
+        let diag_v = [-FRAC_1_SQRT_2, FRAC_1_SQRT_2];
+        let span = |c: &CellCandidate, axis: Vec2| {
+            let lo = c
+                .vertices
+                .iter()
+                .map(|&p| dot2(p, axis))
+                .fold(f64::INFINITY, f64::min);
+            let hi = c
+                .vertices
+                .iter()
+                .map(|&p| dot2(p, axis))
+                .fold(f64::NEG_INFINITY, f64::max);
+            (lo, hi)
+        };
+        let (big_v0, big_v1) = span(big, diag_v);
+        let (rect_v0, rect_v1) = span(rect0, diag_v);
+        assert!(((big_v1 - big_v0) - size).abs() < 1e-9);
+        assert!(((rect_v1 - rect_v0) - 0.30 * size).abs() < 1e-9);
+        assert!(((rect_v0 - big_v1) - web).abs() < 1e-9);
+        let (tiny_u0, tiny_u1) = span(tiny0, diag_u);
+        assert!(((tiny_u1 - tiny_u0) - 0.30 * size).abs() < 1e-9);
+
+        // Exact D4 mirror symmetry + corner fillet across Snap/Free/Whole.
+        for clip in [CellClip::Snap, CellClip::Free, CellClip::Whole] {
+            let s = GridSpec { clip, ..spec };
+            let mut kept =
+                clip_cells_to_boundary(generate_cells(d, &s, 2.0), &outer, &[], &s, 2.0, false);
+            assert!(kept.len() > 32, "clip={clip:?}");
+            for c in &kept {
+                for target in [[-c.center[0], c.center[1]], [c.center[0], -c.center[1]]] {
+                    assert!(
+                        kept.iter().any(|o| dist_sq2(o.center, target) < 1e-6),
+                        "plaid clip={clip:?}: missing mirror partner for {:?} at {:?}",
+                        c.center,
+                        target
+                    );
+                }
+            }
+            apply_corner_radius(&mut kept, &s);
+            assert!(
+                kept.iter()
+                    .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.)
+            );
+        }
+
+        // Seamless 360-degree cylinder wrap periodicity.
+        let w = TAU * 50.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 60.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let cyl_spec = GridSpec {
+            wrap_width: Some(w),
+            ..spec
+        };
+        let cols = (w / lattice_pitch(&cyl_spec).pitch_x).round().max(3.) as usize;
+        let cyl_cells = clip_cells_to_boundary(
+            generate_cells(cyl, &cyl_spec, 1.5),
+            &rect,
+            &[],
+            &cyl_spec,
+            1.5,
+            true,
+        );
+        assert!(!cyl_cells.is_empty());
+        assert_eq!(cyl_cells.len() % cols, 0);
     }
 }

@@ -1,10 +1,12 @@
 # Project: pattern-grid
 
-This project aims to develop a plugin of SolidCraft which can apply varias cell patterns into varias surfaces.
+This project aims to develop a SolidCraft plugin that can apply various cell patterns to various surfaces.
 
 # References
-* If you need to look for some code implement details in SolidCraft, it's codebase located in directory `E:\Programer\Project\solidcraft` .
+* If you need to look up code implementation details for SolidCraft, the codebase is located at `E:\Programer\Project\solidcraft` .  
+* If you need to test the plugin, `solidcraft.exe` and `solidcraft-cli.exe` can be found at folder `E:\Programer\3D\Soft\solidcraft` .  
 * The released plugin needs:
   1. pattern-grid.wasm
   2. plugin.json
   3. icons/pattern-grid.svg
+  4. readme.md

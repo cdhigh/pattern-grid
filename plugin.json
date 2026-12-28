@@ -1,9 +1,9 @@
 {
   "id": "pattern-grid",
   "name": "Pattern Grid",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "min_host_version": "0.71.0",
-  "description": "Creates editable cut or raised geometric patterns (honeycomb, square, triangle, circle, concentric, polygon, slot, quatrefoil, Seigaiha, Kumiko, Kagome, ice ray, Voronoi, leaf vein) on flat and curved faces.",
+  "description": "Creates editable cut or raised geometric patterns across 18 shapes (polygon, square, diamond, circle, concentric, slot, quatrefoil, Seigaiha, Shippo, Kumiko, Kagome, cube, Y-chevron, ice ray, Voronoi, leaf vein) on flat & curved faces.",
   "capabilities": [
     "commands@0.2",
     "storage@0.1",
@@ -50,12 +50,26 @@
         { "const": "stripe", "title": "Stripe" },
         { "const": "quatrefoil", "title": "Quatrefoil" },
         { "const": "seigaiha", "title": "Seigaiha" },
+        { "const": "shippo", "title": "Shippo" },
         { "const": "kumiko", "title": "Kumiko" },
         { "const": "kagome", "title": "Kagome" },
+        { "const": "isometric_cube", "title": "Isometric Cube" },
+        { "const": "y_chevron", "title": "Y-Chevron" },
         { "const": "ice_ray", "title": "Ice Ray" },
         { "const": "voronoi", "title": "Voronoi" },
         { "const": "leaf_vein", "title": "Leaf Vein" }
       ]
+    },
+    "quatrefoil_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic standalone quatrefoils or Lattice (square cross grid bars passing through checkerboard quatrefoils).",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic" },
+        { "const": "lattice", "title": "Lattice" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "quatrefoil" }
     },
     "dot_grid": {
       "type": "string",
@@ -65,24 +79,73 @@
         { "const": "hexagonal", "title": "Hexagonal" },
         { "const": "square", "title": "Square" },
         { "const": "fibonacci", "title": "Fibonacci" },
-        { "const": "gradient", "title": "Gradient" }
+        { "const": "gradient", "title": "Gradient" },
+        { "const": "packed", "title": "Packed" }
       ],
-      "x-solidcraft-visible-when": { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] }
+      "x-solidcraft-visible-when": {
+        "any": [
+          { "field": "shape", "in": ["polygon", "circle", "slot"] },
+          {
+            "all": [
+              { "field": "shape", "eq": "quatrefoil" },
+              { "not": { "field": "quatrefoil_style", "eq": "lattice" } }
+            ]
+          }
+        ]
+      }
+    },
+    "gap_holes": {
+      "type": "string",
+      "title": "Gap holes",
+      "description": "Optional secondary holes in the gaps between main circles (Square or Hexagonal layout).",
+      "default": "none",
+      "oneOf": [
+        { "const": "none", "title": "None" },
+        { "const": "star", "title": "Star (Curved)" },
+        { "const": "circle", "title": "Circle" }
+      ],
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "circle" },
+          { "field": "dot_grid", "in": ["square", "hexagonal"] }
+        ]
+      }
     },
     "gradient_dir": {
       "type": "string",
       "title": "Gradient direction",
-      "description": "Direction of size transition: radiating from center, growing toward edge, or linear along Grid angle.",
+      "description": "Direction of size transition: radiating from center, growing toward edge, linear along Grid angle, or organic random sizes (Packed).",
       "default": "radial",
       "oneOf": [
         { "const": "radial", "title": "Radial (center → edge)" },
         { "const": "radial_in", "title": "Radial (edge → center)" },
-        { "const": "linear", "title": "Linear (along angle)" }
+        { "const": "linear", "title": "Linear (along angle)" },
+        { "const": "random", "title": "Random (organic)" }
       ],
       "x-solidcraft-visible-when": {
-        "all": [
-          { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] },
-          { "field": "dot_grid", "eq": "gradient" }
+        "any": [
+          {
+            "all": [
+              { "field": "dot_grid", "eq": "gradient" },
+              {
+                "any": [
+                  { "field": "shape", "in": ["polygon", "circle", "slot"] },
+                  {
+                    "all": [
+                      { "field": "shape", "eq": "quatrefoil" },
+                      { "not": { "field": "quatrefoil_style", "eq": "lattice" } }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "all": [
+              { "field": "dot_grid", "eq": "packed" },
+              { "field": "shape", "in": ["circle", "polygon"] }
+            ]
+          }
         ]
       }
     },
@@ -99,20 +162,30 @@
       "title": "Slot ratio",
       "description": "Total slot length divided by slot width.",
       "default": 2.5,
-      "minimum": 1.2,
+      "minimum": 1.0,
       "maximum": 8.0,
       "x-solidcraft-visible-when": { "field": "shape", "eq": "slot" }
     },
     "end_style": {
       "type": "string",
       "title": "End style",
-      "description": "Shape of each stripe's ends: rounded semicircles or flat square ends.",
+      "description": "Shape of each slot or stripe's ends: rounded semicircles or flat square ends (use Square with Hexagonal layout on Slot for brick patterns).",
       "default": "rounded",
       "oneOf": [
         { "const": "rounded", "title": "Rounded" },
         { "const": "square", "title": "Square" }
       ],
-      "x-solidcraft-visible-when": { "field": "shape", "eq": "stripe" }
+      "x-solidcraft-visible-when": {
+        "any": [
+          { "field": "shape", "in": ["slot", "stripe"] },
+          {
+            "all": [
+              { "field": "shape", "eq": "square" },
+              { "field": "stripes", "in": [2, 3, 4, 5, 6, 7, 8] }
+            ]
+          }
+        ]
+      }
     },
     "rings": {
       "type": "integer",
@@ -123,13 +196,118 @@
       "maximum": 6,
       "x-solidcraft-visible-when": { "field": "shape", "eq": "seigaiha" }
     },
+    "shippo_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic checkerboard overlapping circles (stars & petals) or Double full-grid circles (diamonds, shields & spindles).",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic" },
+        { "const": "double", "title": "Double" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "shippo" }
+    },
+    "ice_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic oblique ice-ray lattice or Orthogonal grid of interlocking L-shaped fretwork.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic" },
+        { "const": "orthogonal", "title": "Orthogonal" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "ice_ray" }
+    },
+    "diamond_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic diamond grid, Interlaced double-bar lattice with diagonal crosses, or Plaid multi-bar diamond grid.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic" },
+        { "const": "interlaced", "title": "Interlaced" },
+        { "const": "plaid", "title": "Plaid" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "diamond" }
+    },
+    "diamond_ratio": {
+      "type": "number",
+      "title": "Small ratio",
+      "description": "Balance between small diamonds / cross arms and bowtie waist width (0.5 = uniform Series 11 grid).",
+      "default": 0.5,
+      "minimum": 0.15,
+      "maximum": 0.85,
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "diamond" },
+          { "field": "diamond_style", "eq": "interlaced" }
+        ]
+      }
+    },
+    "stripes": {
+      "type": "integer",
+      "title": "Stripes",
+      "description": "Number of parallel stripes per face/tile (1 = solid cell for square/cube/ice ray, 2–8 = hatched cells; for Plaid diamond, 1–8 = narrow stripes per diagonal band).",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 8,
+      "x-solidcraft-defaults": [
+        {
+          "when": {
+            "all": [
+              { "field": "shape", "eq": "diamond" },
+              { "field": "diamond_style", "eq": "plaid" }
+            ]
+          },
+          "value": 3
+        },
+        {
+          "when": {
+            "not": {
+              "all": [
+                { "field": "shape", "eq": "diamond" },
+                { "field": "diamond_style", "eq": "plaid" }
+              ]
+            }
+          },
+          "value": 1
+        }
+      ],
+      "x-solidcraft-visible-when": {
+        "any": [
+          { "field": "shape", "in": ["isometric_cube", "square"] },
+          {
+            "all": [
+              { "field": "shape", "eq": "diamond" },
+              { "field": "diamond_style", "eq": "plaid" }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "ice_ray" },
+              { "not": { "field": "ice_style", "eq": "orthogonal" } }
+            ]
+          }
+        ]
+      }
+    },
     "seed": {
       "type": "integer",
       "title": "Seed",
       "default": 0,
       "minimum": -1000000,
       "maximum": 1000000,
-      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray", "leaf_vein"] }
+      "x-solidcraft-visible-when": {
+        "any": [
+          { "field": "shape", "in": ["voronoi", "ice_ray", "leaf_vein"] },
+          {
+            "all": [
+              { "field": "dot_grid", "eq": "packed" },
+              { "field": "shape", "in": ["circle", "polygon"] }
+            ]
+          }
+        ]
+      }
     },
     "irregularity": {
       "type": "number",
@@ -189,8 +367,11 @@
           "stripe",
           "quatrefoil",
           "seigaiha",
+          "shippo",
           "kumiko",
           "kagome",
+          "isometric_cube",
+          "y_chevron",
           "ice_ray",
           "voronoi",
           "leaf_vein"
@@ -200,15 +381,35 @@
     "min_size": {
       "type": "number",
       "title": "Min size",
-      "description": "Smallest cell size at the tapered end of a radial or linear gradient.",
+      "description": "Smallest cell size for gradient or packed layouts.",
       "default": 1.5,
       "minimum": 0.4,
       "maximum": 500,
       "unit": "mm",
       "x-solidcraft-visible-when": {
-        "all": [
-          { "field": "shape", "in": ["polygon", "circle", "slot", "quatrefoil"] },
-          { "field": "dot_grid", "eq": "gradient" }
+        "any": [
+          {
+            "all": [
+              { "field": "dot_grid", "eq": "gradient" },
+              {
+                "any": [
+                  { "field": "shape", "in": ["polygon", "circle", "slot"] },
+                  {
+                    "all": [
+                      { "field": "shape", "eq": "quatrefoil" },
+                      { "not": { "field": "quatrefoil_style", "eq": "lattice" } }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "all": [
+              { "field": "dot_grid", "eq": "packed" },
+              { "field": "shape", "in": ["circle", "polygon"] }
+            ]
+          }
         ]
       }
     },
@@ -235,18 +436,25 @@
             "field": "shape",
             "in": [
               "polygon",
-              "square",
               "diamond",
               "triangle",
               "kumiko",
               "kagome",
+              "isometric_cube",
+              "y_chevron",
               "ice_ray",
               "voronoi"
             ]
           },
           {
             "all": [
-              { "field": "shape", "eq": "stripe" },
+              { "field": "shape", "eq": "square" },
+              { "not": { "field": "stripes", "in": [2, 3, 4, 5, 6, 7, 8] } }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "in": ["slot", "stripe", "square"] },
               { "field": "end_style", "eq": "square" }
             ]
           }
@@ -306,10 +514,6 @@
         { "const": "snap", "title": "Snap (Grid lines)" },
         { "const": "free", "title": "Free (Trim to edge)" },
         { "const": "whole", "title": "Whole cells only" }
-      ],
-      "x-solidcraft-defaults": [
-        { "when": { "field": "shape", "eq": "seigaiha" }, "value": "whole" },
-        { "when": { "not": { "field": "shape", "eq": "seigaiha" } }, "value": "snap" }
       ]
     },
     "margin": {
@@ -387,8 +591,11 @@
           "stripe",
           "quatrefoil",
           "seigaiha",
+          "shippo",
           "kumiko",
           "kagome",
+          "isometric_cube",
+          "y_chevron",
           "ice_ray",
           "leaf_vein"
         ]
@@ -468,12 +675,19 @@
               "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
             },
             "shape": { "$ref": "#/$defs/shape" },
+            "quatrefoil_style": { "$ref": "#/$defs/quatrefoil_style" },
             "dot_grid": { "$ref": "#/$defs/dot_grid" },
+            "gap_holes": { "$ref": "#/$defs/gap_holes" },
             "gradient_dir": { "$ref": "#/$defs/gradient_dir" },
             "sides": { "$ref": "#/$defs/sides" },
             "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
             "end_style": { "$ref": "#/$defs/end_style" },
             "rings": { "$ref": "#/$defs/rings" },
+            "shippo_style": { "$ref": "#/$defs/shippo_style" },
+            "ice_style": { "$ref": "#/$defs/ice_style" },
+            "diamond_style": { "$ref": "#/$defs/diamond_style" },
+            "diamond_ratio": { "$ref": "#/$defs/diamond_ratio" },
+            "stripes": { "$ref": "#/$defs/stripes" },
             "seed": { "$ref": "#/$defs/seed" },
             "irregularity": { "$ref": "#/$defs/irregularity" },
             "spokes": { "$ref": "#/$defs/spokes" },
@@ -536,12 +750,19 @@
               "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
             },
             "shape": { "$ref": "#/$defs/shape" },
+            "quatrefoil_style": { "$ref": "#/$defs/quatrefoil_style" },
             "dot_grid": { "$ref": "#/$defs/dot_grid" },
+            "gap_holes": { "$ref": "#/$defs/gap_holes" },
             "gradient_dir": { "$ref": "#/$defs/gradient_dir" },
             "sides": { "$ref": "#/$defs/sides" },
             "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
             "end_style": { "$ref": "#/$defs/end_style" },
             "rings": { "$ref": "#/$defs/rings" },
+            "shippo_style": { "$ref": "#/$defs/shippo_style" },
+            "ice_style": { "$ref": "#/$defs/ice_style" },
+            "diamond_style": { "$ref": "#/$defs/diamond_style" },
+            "diamond_ratio": { "$ref": "#/$defs/diamond_ratio" },
+            "stripes": { "$ref": "#/$defs/stripes" },
             "seed": { "$ref": "#/$defs/seed" },
             "irregularity": { "$ref": "#/$defs/irregularity" },
             "spokes": { "$ref": "#/$defs/spokes" },

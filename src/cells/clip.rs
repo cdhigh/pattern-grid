@@ -319,6 +319,169 @@ pub(super) fn ccw(poly: &[Vec2]) -> Cow<'_, [Vec2]> {
     }
 }
 
+/// Split a simple (possibly non-convex) CCW polygon by the half-plane
+/// `dot(p, normal) <= rhs` into zero or more simple CCW loops.
+pub(super) fn split_poly_half_plane(poly: &[Vec2], normal: Vec2, rhs: f64) -> Vec<Vec<Vec2>> {
+    let n = poly.len();
+    if n < 3 {
+        return vec![];
+    }
+    let oriented = ccw(poly);
+    let pts = oriented.as_ref();
+
+    // Nudge the cut line slightly inward (by nanometers) if any vertex sits
+    // squarely on it, guaranteeing strictly transversal crossings without
+    // leaving hairline bridges across tangent reflex vertices.
+    let mut rhs_eff = rhs;
+    if pts
+        .iter()
+        .any(|&p| (dot2(p, normal) - rhs_eff).abs() < 1e-8)
+    {
+        for k in 1..=(n as i32 + 2) {
+            let cand = rhs - k as f64 * 2e-8;
+            if pts.iter().all(|&p| (dot2(p, normal) - cand).abs() >= 1e-8) {
+                rhs_eff = cand;
+                break;
+            }
+        }
+    }
+
+    let mut all_in = true;
+    let mut all_out = true;
+    let mut first_entry = None;
+    for i in 0..n {
+        let a_in = dot2(pts[i], normal) <= rhs_eff;
+        let b_in = dot2(pts[(i + 1) % n], normal) <= rhs_eff;
+        all_in &= a_in;
+        all_out &= !a_in;
+        if !a_in && b_in && first_entry.is_none() {
+            first_entry = Some(i);
+        }
+    }
+    if all_in {
+        return vec![pts.to_vec()];
+    }
+    if all_out {
+        return vec![];
+    }
+    let Some(start) = first_entry else {
+        return vec![];
+    };
+
+    let tangent = [-normal[1], normal[0]];
+    let mut chains: Vec<Vec<Vec2>> = Vec::new();
+    let mut entries: Vec<(f64, usize)> = Vec::new();
+    let mut exits: Vec<(f64, usize)> = Vec::new();
+    let mut cur: Vec<Vec2> = Vec::new();
+    let mut inside = false;
+
+    for step in 0..n {
+        let i = (start + step) % n;
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        let da = dot2(a, normal) - rhs_eff;
+        let db = dot2(b, normal) - rhs_eff;
+        let a_in = da <= 0.;
+        let b_in = db <= 0.;
+        match (a_in, b_in) {
+            (false, true) => {
+                let t = (da / (da - db)).clamp(0., 1.);
+                let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                let idx = chains.len();
+                entries.push((dot2(hit, tangent), idx));
+                cur.clear();
+                cur.push(hit);
+                cur.push(b);
+                inside = true;
+            }
+            (true, true) => {
+                if inside {
+                    cur.push(b);
+                }
+            }
+            (true, false) => {
+                if inside {
+                    let t = (da / (da - db)).clamp(0., 1.);
+                    let hit = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    let idx = chains.len();
+                    exits.push((dot2(hit, tangent), idx));
+                    cur.push(hit);
+                    chains.push(std::mem::take(&mut cur));
+                    inside = false;
+                }
+            }
+            (false, false) => {}
+        }
+    }
+
+    let m = chains.len();
+    if m == 0 || exits.len() != m || entries.len() != m {
+        return vec![];
+    }
+    if m == 1 {
+        return chains;
+    }
+
+    exits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut next_chain = vec![0usize; m];
+    for k in 0..m {
+        next_chain[exits[k].1] = entries[k].1;
+    }
+
+    let mut visited = vec![false; m];
+    let mut loops = Vec::with_capacity(m);
+    for i in 0..m {
+        if visited[i] {
+            continue;
+        }
+        let mut loop_pts = Vec::new();
+        let mut c = i;
+        while !visited[c] {
+            visited[c] = true;
+            loop_pts.extend_from_slice(&chains[c]);
+            c = next_chain[c];
+        }
+        if loop_pts.len() >= 3 && poly_area2(&loop_pts) > 1e-8 {
+            loops.push(loop_pts);
+        }
+    }
+    loops
+}
+
+/// Return a point strictly inside a simple polygon (falls back to the deepest
+/// convex ear midpoint when a non-convex polygon's vertex average lies outside).
+pub(super) fn interior_point(poly: &[Vec2]) -> Vec2 {
+    let c = centroid(poly);
+    if poly.len() < 3 || point_in_poly2(poly, c) {
+        return c;
+    }
+    let oriented = ccw(poly);
+    let pts = oriented.as_ref();
+    let n = pts.len();
+    let mut best = c;
+    let mut best_d = -1.0_f64;
+    for i in 0..n {
+        let a = pts[(i + n - 1) % n];
+        let b = pts[i];
+        let d = pts[(i + 1) % n];
+        let ab = sub2(b, a);
+        let bd = sub2(d, b);
+        if ab[0] * bd[1] - ab[1] * bd[0] <= 1e-9 {
+            continue;
+        }
+        let mid = [(a[0] + b[0] + d[0]) / 3., (a[1] + b[1] + d[1]) / 3.];
+        if point_in_poly2(pts, mid) {
+            let clearance = dist_to_poly_edges2(pts, mid);
+            if clearance > best_d + 1e-9 {
+                best_d = clearance;
+                best = mid;
+            }
+        }
+    }
+    best
+}
+
 struct HalfPlane {
     a: Vec2,
     b: Vec2,
@@ -350,10 +513,22 @@ fn half_planes(
     if spec.centered_motif() {
         let d = bounds(poly);
         reference = [(d.u_min + d.u_max) * 0.5, (d.v_min + d.v_max) * 0.5];
+    } else if spec.is_striped_square() {
+        px = py;
+        let d = bounds(poly);
+        reference = spec.anchor_uv.unwrap_or([
+            if skip_x {
+                0.
+            } else {
+                (d.u_min + d.u_max) * 0.5
+            },
+            (d.v_min + d.v_max) * 0.5,
+        ]);
     }
     let snap = spec.clip == CellClip::Snap
         && !spec.is_fibonacci()
         && !spec.is_gradient()
+        && !spec.is_packed()
         && !matches!(
             spec.shape,
             CellShape::Voronoi
@@ -388,9 +563,14 @@ fn half_planes(
             };
             if y.abs() > 0.985 && py > 1e-3 {
                 // Interlocking tips extend beyond row midlines.
-                let interlock = (matches!(spec.shape, CellShape::Seigaiha | CellShape::Diamond)
-                    || (spec.shape == CellShape::Polygon && spec.dot_grid == DotGrid::Hexagonal))
-                    && py * 0.5 < nominal.outer_radius - 1e-4;
+                let interlock = (spec.shape == CellShape::Shippo
+                    && spec.shippo_style == ShippoStyle::Classic)
+                    || spec.is_lattice_quatrefoil()
+                    || (spec.shape == CellShape::Seigaiha
+                        || (spec.shape == CellShape::Diamond && !spec.is_interlaced_diamond())
+                        || (spec.shape == CellShape::Polygon
+                            && spec.dot_grid == DotGrid::Hexagonal))
+                        && py * 0.5 < nominal.outer_radius - 1e-4;
                 rhs = snap_line(if interlock { py } else { py * 0.5 }, py);
             } else if x.abs() > 0.985 && px > 1e-3 {
                 rhs = snap_line(px * 0.5, px);
@@ -492,6 +672,64 @@ pub fn clip_cells_to_boundary(
 
     let (area_min, edge_min, r_min) = if spec.shape == CellShape::Concentric {
         (0.02, 0.01, 0.06)
+    } else if spec.is_interlaced_diamond() {
+        let ratio = spec.diamond_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * ratio.min(1. - ratio) / (1. + ratio)).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.08),
+            (eff * 0.08).clamp(0.05, 0.22),
+            (eff * 0.16).clamp(0.10, 0.45),
+        )
+    } else if spec.is_plaid_diamond() {
+        let eff = (spec.size * 0.30).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.06),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.has_circle_gaps() {
+        let eff = (spec.size * 0.25).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.06),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_lattice_quatrefoil() {
+        let eff = (spec.size * 0.25 - spec.web * 0.5).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.06),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.shape == CellShape::Shippo && spec.shippo_style == ShippoStyle::Double {
+        let eff = (spec.size * 0.35).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.08),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_striped_square() || spec.is_striped_ice_ray() {
+        let n = spec.cube_stripes.clamp(2, 8) as f64;
+        let eff = ((spec.size - (n - 1.) * spec.web) / n).max(0.2);
+        (
+            (eff * eff * 0.30).max(0.10),
+            (eff * 0.10).clamp(0.05, 0.22),
+            (eff * 0.22).clamp(0.10, 0.45),
+        )
+    } else if spec.shape == CellShape::IsometricCube && spec.cube_stripes > 1 {
+        let eff = spec.size / spec.cube_stripes.clamp(1, 8) as f64;
+        (
+            (eff * eff * 0.30).max(0.15),
+            (eff * 0.10).clamp(0.05, 0.22),
+            (eff * 0.22).clamp(0.12, 0.45),
+        )
+    } else if spec.shape == CellShape::YChevron {
+        let eff = spec.size * 0.5;
+        (
+            (eff * eff * 0.22).max(0.12),
+            (eff * 0.08).clamp(0.05, 0.22),
+            (eff * 0.16).clamp(0.10, 0.45),
+        )
     } else {
         (
             (PI * (spec.size * 0.5) * (spec.size * 0.5) * 0.05).max(0.1),
@@ -578,6 +816,94 @@ pub fn clip_cells_to_boundary(
                     crossing.push(hp);
                 }
             }
+        }
+        if spec.shape == CellShape::YChevron
+            || spec.is_orthogonal_ice_ray()
+            || spec.is_interlaced_diamond()
+        {
+            let mut pieces = vec![convex_polygon(&mut cell)];
+            if !inside {
+                for hp in &crossing {
+                    let mut next = Vec::new();
+                    for p in &pieces {
+                        next.extend(split_poly_half_plane(p, hp.normal, hp.rhs));
+                    }
+                    pieces = next;
+                    if pieces.is_empty() {
+                        continue 'cell;
+                    }
+                }
+            }
+            if !holes_clear {
+                for h in &holes {
+                    let mut next = Vec::new();
+                    for p in pieces {
+                        if p.is_empty() || !h.overlaps(bounds(&p)) {
+                            next.push(p);
+                            continue;
+                        }
+                        let pt = interior_point(&p);
+                        let (q, mut normal, d2) = h.closest_edge(pt);
+                        if !point_in_poly2(&h.poly, pt) && d2 > 1e-12 {
+                            let d = d2.sqrt();
+                            normal = sub2(pt, q).map(|v| v / d);
+                        }
+                        next.extend(split_poly_half_plane(
+                            &p,
+                            normal.map(|x| -x),
+                            -(dot2(q, normal) + margin),
+                        ));
+                    }
+                    pieces = next;
+                    if pieces.is_empty() {
+                        continue 'cell;
+                    }
+                }
+            }
+            for mut piece in pieces {
+                if !clean_polygon(&mut piece, area_min, edge_min, r_min) {
+                    continue;
+                }
+                let mut center = interior_point(&piece);
+                if skip_x && let Some(w) = spec.wrap_width.filter(|&w| w > 1e-3) {
+                    let shift = if center[0] < -w * 0.5 - 1e-6 {
+                        w
+                    } else if center[0] >= w * 0.5 - 1e-6 {
+                        -w
+                    } else {
+                        0.
+                    };
+                    if shift != 0. {
+                        center[0] += shift;
+                        for p in &mut piece {
+                            p[0] += shift;
+                        }
+                    }
+                }
+                if !convex {
+                    let tol = (margin - 0.15).max(0.);
+                    let valid =
+                        |p| point_in_poly2(&poly, p) && !poly_edge_within_dist2(&poly, p, tol);
+                    if !valid(center) || !piece.iter().copied().all(valid) {
+                        continue;
+                    }
+                }
+                if !clear(center, &piece) {
+                    continue;
+                }
+                let mut part = cell.clone();
+                part.kind = CellKind::FreePoly;
+                part.center = center;
+                part.sides = 0;
+                part.angle_deg = 0.;
+                part.slot_half_len = 0.;
+                part.outer_radius = radius_sq(&piece, center).sqrt();
+                part.check_points.clear();
+                part.arc_outline.clear();
+                part.vertices = piece;
+                out.push(part);
+            }
+            continue 'cell;
         }
         let mut exact_arcs = exact_arc_loop(&cell);
         let mut clipped = if exact_arcs.is_some() {
@@ -686,7 +1012,7 @@ pub fn clip_cells_to_boundary(
         if let Some(arcs) = &exact_arcs {
             clipped = sample_arc_outline(arcs);
         }
-        let (c_area_min, c_edge_min, c_r_min) = if spec.is_gradient() {
+        let (c_area_min, c_edge_min, c_r_min) = if spec.is_gradient() || spec.is_packed() {
             let sz = cell.diameter;
             (
                 (PI * (sz * 0.5) * (sz * 0.5) * 0.05).max(0.02),
@@ -945,5 +1271,47 @@ mod tests {
             saw_seam_edge,
             "expected at least one LeafVein cell straddling x={seam_x}"
         );
+    }
+
+    #[test]
+    fn split_poly_half_plane_handles_concave_split_single_loop_and_vertex_hit() {
+        // Concave U-shape: outer [-3..3, -3..2], cutout [-2..2, -2..2].
+        // Total area = 6*5 - 4*4 = 14.
+        let u_shape = vec![
+            [-3., -3.],
+            [3., -3.],
+            [3., 2.],
+            [2., 2.],
+            [2., -2.],
+            [-2., -2.],
+            [-2., 2.],
+            [-3., 2.],
+        ];
+        // Cut keeping y >= 0 -> splits into two 1x2 legs (area 2 each).
+        let split = split_poly_half_plane(&u_shape, [0., -1.], 0.);
+        assert_eq!(split.len(), 2, "expected 2 disjoint legs");
+        let total_split: f64 = split.iter().map(|p| poly_area2(p)).sum();
+        assert!((total_split - 4.0).abs() < 1e-6, "area={total_split}");
+        for leg in &split {
+            assert!(poly_area2(leg) > 1.9);
+            assert!(point_in_poly2(leg, interior_point(leg)));
+        }
+
+        // Cut keeping y <= 0 -> stays 1 simple loop (area = 14 - 4 = 10).
+        let kept = split_poly_half_plane(&u_shape, [0., 1.], 0.);
+        assert_eq!(kept.len(), 1, "expected 1 connected bottom U");
+        assert!((poly_area2(&kept[0]) - 10.0).abs() < 1e-6);
+
+        // Cut right on the reflex vertex line y >= -2 -> splits into two 1x4 legs (area 4 each).
+        let on_vtx = split_poly_half_plane(&u_shape, [0., -1.], 2.0);
+        assert_eq!(on_vtx.len(), 2, "expected 2 legs on vertex cut");
+        let area_vtx: f64 = on_vtx.iter().map(|p| poly_area2(p)).sum();
+        assert!((area_vtx - 8.0).abs() < 1e-5, "area={area_vtx}");
+
+        // Vertex average of U-shape lies inside the cutout (outside polygon),
+        // while interior_point must land strictly inside.
+        let avg = centroid(&u_shape);
+        assert!(!point_in_poly2(&u_shape, avg));
+        assert!(point_in_poly2(&u_shape, interior_point(&u_shape)));
     }
 }

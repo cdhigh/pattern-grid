@@ -293,6 +293,41 @@ fn cone_reference_plans() {
         80.582444993,
         &[20.784610000, 0., 32.],
     );
+    // Regression: Whole clip mode on a cone sector must not drop procedural cells
+    // in generate_cells when cone() clips each sector patch in Free mode.
+    for extra in [
+        json!({"shape":"isometric_cube","clip":"whole","size":6,"web":1.5,"margin":1.5}),
+        json!({"shape":"isometric_cube","stripes":6,"clip":"whole","size":6,"web":1.5,"margin":1.5}),
+        json!({"shape":"y_chevron","clip":"whole","size":6,"web":1.5,"margin":1.5}),
+    ] {
+        let (face, edges) = fixture(Kind::Cone, "full");
+        let input = FaceInput {
+            body: "full",
+            face: &face,
+            pick_point: face.point,
+            edges: &edges,
+            all_faces: &[],
+            all_edges: &edges,
+            stitch: None,
+        };
+        let mut opts = extra;
+        opts["faces"] = json!([{"body":"full","name":"wall"}]);
+        let p = Params::parse(&opts.to_string()).unwrap();
+        let mut runtime = Classifier;
+        let mut host = Host::new(&mut runtime);
+        let mut ctx = Context {
+            host: &mut host,
+            slices: vec![],
+            refs: Default::default(),
+        };
+        let plan = cone(&mut ctx, &input, &p).unwrap();
+        let ops = plan.ops.expect("cone procedural ops");
+        assert!(
+            ops.iter().any(|op| !op.cells.is_empty()),
+            "expected cells for {}",
+            p.shape_name
+        );
+    }
 }
 
 #[test]

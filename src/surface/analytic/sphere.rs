@@ -168,7 +168,8 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             },
             p.margin,
         )?;
-        let fast_sphere_cut = spec.shape == CellShape::LeafVein || spec.is_gradient();
+        let fast_sphere_cut =
+            spec.shape == CellShape::LeafVein || spec.is_gradient() || spec.is_packed();
         if spec.shape == CellShape::LeafVein {
             simplify_leaf_vein_for_sphere(&mut cells, spec.size, spec.web);
         }
@@ -200,9 +201,12 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
         edges.is_empty() || (boundary.is_empty() && i.face.area >= 4. * PI * r * r * 0.999999);
     if closed
         && ((spec.shape == CellShape::Circle && spec.dot_grid == DotGrid::Fibonacci)
+            || (spec.shape == CellShape::IceRay
+                && spec.ice_style == IceStyle::Classic
+                && !spec.is_striped_ice_ray())
             || matches!(
                 spec.shape,
-                CellShape::Voronoi | CellShape::IceRay | CellShape::Kumiko | CellShape::Kagome
+                CellShape::Voronoi | CellShape::Kumiko | CellShape::Kagome
             ))
     {
         plan.ops = Some(globe::layout(ctx, sphere, convex, p, &spec)?);
@@ -246,7 +250,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             } else {
                 0
             };
-            if s.is_gradient() {
+            if s.is_gradient() || s.is_packed() {
                 // Keep each cube face as a circular rosette inside the inscribed
                 // disk so corners never collide across 45° cube edges or flood the
                 // sphere boolean with hundreds of extra outer-corner holes.
@@ -254,9 +258,10 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 cells.retain(|c| len2(c.center) + c.outer_radius <= limit);
             }
             if full {
-                // Concentric, Stripe, LeafVein, and Gradient already fit inside the patch.
+                // Concentric, Stripe, LeafVein, Gradient, and Packed already fit inside the patch.
                 // A bounding circle around one sector, stripe, or curved leaf cell can extend past it.
                 if !s.is_gradient()
+                    && !s.is_packed()
                     && !matches!(
                         s.shape,
                         CellShape::Concentric | CellShape::Stripe | CellShape::LeafVein
@@ -288,7 +293,8 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             if whole_seigaiha {
                 retain_whole_seigaiha_fans(&mut cells, seigaiha_expected);
             }
-            let fast_sphere_cut = s.shape == CellShape::LeafVein || s.is_gradient();
+            let fast_sphere_cut =
+                s.shape == CellShape::LeafVein || s.is_gradient() || s.is_packed();
             if s.shape == CellShape::LeafVein {
                 simplify_leaf_vein_for_sphere(&mut cells, s.size, s.web);
             }

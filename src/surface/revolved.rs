@@ -163,14 +163,15 @@ impl Profile {
                 v_max: hi,
             };
             let poly = [[-wa, lo], [wa, lo], [wb, hi], [-wb, hi]];
+            let patch_spec = GridSpec {
+                clip: CellClip::Free,
+                ..*s
+            };
             let mut cells = clip_cells_to_boundary(
-                generate_cells(dom, s, 0.),
+                generate_cells(dom, &patch_spec, 0.),
                 &poly,
                 &[],
-                &GridSpec {
-                    clip: CellClip::Free,
-                    ..*s
-                },
+                &patch_spec,
                 0.,
                 false,
             );

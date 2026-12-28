@@ -8,6 +8,7 @@ struct Model {
     sphere: bool,
     mixed: bool,
     coplanar: bool,
+    coplanar_disc: bool,
     coaxial: bool,
     cancel: bool,
     fail: bool,
@@ -85,6 +86,16 @@ impl Runtime for Model {
         self.commands.push((cmd.into(), v.clone()));
         let top_area = self.face_area_override.unwrap_or(1200.);
         let result = match cmd {
+            "model.faces" if self.coplanar_disc => json!({"faces":[
+                {
+                    "index":1,"name":"disc","point":[-10.6,-40.0,2],"area":1963.5,"surface_type":"plane",
+                    "centroid":[0,-36,2],"plane_normal":[0,0,1]
+                },
+                {
+                    "index":2,"name":"rect","point":[20,40,2],"area":3200.,"surface_type":"plane",
+                    "centroid":[20,40,2],"plane_normal":[0,0,1]
+                }
+            ]}),
             "model.faces" if self.coplanar => json!({"faces":[
                 {
                     "index":1,"name":"left","point":[10,15,4],"area":600.,"surface_type":"plane",
@@ -129,6 +140,23 @@ impl Runtime for Model {
                     .get(&id)
                     .cloned()
                     .ok_or_else(|| failure("sketch.inspect", format!("unknown sketch {id}")))?
+            }
+            "model.edges" if self.coplanar_disc => {
+                let mut edges = vec![json!({
+                    "index":0,"name":"disc|side","start":[25,-36,2],"mid":[-25,-36,2],"end":[25,-36,2],"length":157.0796
+                })];
+                let pts = [[0, 0, 2], [40, 0, 2], [40, 80, 2], [0, 80, 2]];
+                for k in 0..4 {
+                    let a = pts[k];
+                    let b = pts[(k + 1) % 4];
+                    let idx = edges.len();
+                    edges.push(json!({
+                        "index":idx,"name":format!("rect|s{k}"),
+                        "start":a,"mid":[(a[0]+b[0])/2,(a[1]+b[1])/2,2],"end":b,
+                        "length":((b[0]-a[0]) as f64).hypot((b[1]-a[1]) as f64)
+                    }));
+                }
+                json!({"edges":edges})
             }
             "model.edges" if self.coplanar => {
                 let mut edges = Vec::new();
@@ -408,16 +436,231 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         &json!({"faces":[{"body":"A","index":1}],"shape":"seigaiha"}).to_string(),
     )
     .unwrap();
-    assert_eq!(seigaiha.grid.clip, crate::cells::CellClip::Whole);
+    assert_eq!(seigaiha.grid.clip, crate::cells::CellClip::Snap);
+    let y_chev = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"y_chevron"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(y_chev.grid.shape, crate::cells::CellShape::YChevron);
+    assert_eq!(y_chev.to_form_map().get("shape"), Some(&json!("y_chevron")));
+    let shippo = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"shippo"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(shippo.grid.shape, crate::cells::CellShape::Shippo);
+    assert_eq!(shippo.grid.shippo_style, crate::cells::ShippoStyle::Classic);
+    assert_eq!(shippo.to_form_map().get("shape"), Some(&json!("shippo")));
+    assert_eq!(
+        shippo.to_form_map().get("shippo_style"),
+        Some(&json!("classic"))
+    );
+    assert!(!shippo.to_form_map().contains_key("corner_radius"));
+    let shippo_double = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"shippo","shippo_style":"double"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        shippo_double.grid.shippo_style,
+        crate::cells::ShippoStyle::Double
+    );
+    assert_eq!(
+        shippo_double.to_form_map().get("shippo_style"),
+        Some(&json!("double"))
+    );
+    let q_classic = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"quatrefoil"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        q_classic.grid.quatrefoil_style,
+        crate::cells::QuatrefoilStyle::Classic
+    );
+    assert_eq!(
+        q_classic.to_form_map().get("quatrefoil_style"),
+        Some(&json!("classic"))
+    );
+    assert_eq!(
+        q_classic.to_form_map().get("dot_grid"),
+        Some(&json!("hexagonal"))
+    );
+    let q_lattice = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"quatrefoil","quatrefoil_style":"lattice","dot_grid":"gradient"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        q_lattice.grid.quatrefoil_style,
+        crate::cells::QuatrefoilStyle::Lattice
+    );
+    assert_eq!(
+        q_lattice.to_form_map().get("quatrefoil_style"),
+        Some(&json!("lattice"))
+    );
+    assert!(!q_lattice.to_form_map().contains_key("dot_grid"));
+    assert!(!q_lattice.to_form_map().contains_key("gradient_dir"));
+    assert!(!q_lattice.to_form_map().contains_key("min_size"));
+    assert!(!q_lattice.to_form_map().contains_key("corner_radius"));
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"quatrefoil","quatrefoil_style":"lattice","size":3.0,"web":1.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for gap in ["none", "star", "circle"] {
+        let c = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":"square","gap_holes":gap})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(c.to_form_map().get("gap_holes"), Some(&json!(gap)));
+    }
+    for style in ["classic", "orthogonal"] {
+        let ic = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"ice_ray","ice_style":style})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(ic.to_form_map().get("ice_style"), Some(&json!(style)));
+        if style == "classic" {
+            assert_eq!(ic.to_form_map().get("stripes"), Some(&json!(1)));
+        } else {
+            assert!(!ic.to_form_map().contains_key("stripes"));
+        }
+    }
+    let ic_striped = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"ice_ray","stripes":5,"size":15.0,"web":1.0})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(ic_striped.grid.cube_stripes, 5);
+    assert_eq!(ic_striped.to_form_map().get("stripes"), Some(&json!(5)));
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"ice_ray","stripes":6,"size":6.0,"web":1.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in ["classic", "interlaced", "plaid"] {
+        let dm = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":style,"diamond_ratio":0.3})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(dm.to_form_map().get("diamond_style"), Some(&json!(style)));
+        if style == "interlaced" {
+            assert_eq!(dm.to_form_map().get("diamond_ratio"), Some(&json!(0.3)));
+            assert!(!dm.to_form_map().contains_key("stripes"));
+        } else if style == "plaid" {
+            assert_eq!(dm.to_form_map().get("stripes"), Some(&json!(3)));
+            assert!(!dm.to_form_map().contains_key("diamond_ratio"));
+        } else {
+            assert!(!dm.to_form_map().contains_key("diamond_ratio"));
+            assert!(!dm.to_form_map().contains_key("stripes"));
+        }
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"plaid","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"interlaced","diamond_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    let iso = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","stripes":6}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(iso.grid.shape, crate::cells::CellShape::IsometricCube);
+    assert_eq!(iso.grid.cube_stripes, 6);
+    assert_eq!(iso.to_form_map().get("stripes"), Some(&json!(6)));
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","stripes":0})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","stripes":9})
+                .to_string(),
+        )
+        .is_err()
+    );
+    // Square with stripes > 1 (basketweave) validates minimum slot width and exposes end_style.
+    let sq_weave = crate::params::Params::parse(
+        &json!({
+            "faces": [{"body": "A", "index": 1}],
+            "shape": "square",
+            "size": 16,
+            "web": 1.5,
+            "stripes": 4,
+            "end_style": "rounded"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(sq_weave.grid.shape, crate::cells::CellShape::Square);
+    assert_eq!(sq_weave.grid.cube_stripes, 4);
+    assert_eq!(sq_weave.grid.stripe_end, crate::cells::StripeEnd::Rounded);
+    let sq_weave_map = sq_weave.to_form_map();
+    assert_eq!(sq_weave_map.get("stripes"), Some(&json!(4)));
+    assert_eq!(sq_weave_map.get("end_style"), Some(&json!("rounded")));
+    assert!(!sq_weave_map.contains_key("corner_radius"));
+    let sq_weave_flat = crate::params::Params::parse(
+        &json!({
+            "faces": [{"body": "A", "index": 1}],
+            "shape": "square",
+            "size": 16,
+            "web": 1.5,
+            "stripes": 4,
+            "end_style": "square",
+            "corner_radius": 0.5
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        sq_weave_flat.to_form_map().get("corner_radius"),
+        Some(&json!(0.5))
+    );
+    // Too small for 5 stripes with 1.5 mm web: (6 - 4*1.5)/5 = 0 < 0.2.
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"square","size":6,"web":1.5,"stripes":5})
+                .to_string(),
+        )
+        .is_err()
+    );
     for item in defs["end_style"]["oneOf"].as_array().unwrap() {
         let end_style = item["const"].as_str().unwrap();
-        let raw = json!({"faces":[{"body":"A","index":1}],"shape":"stripe","end_style":end_style})
-            .to_string();
-        assert!(
-            crate::params::Params::parse(&raw).is_ok(),
-            "end_style {end_style}"
-        );
+        for shape in ["stripe", "slot"] {
+            let raw = json!({"faces":[{"body":"A","index":1}],"shape":shape,"end_style":end_style})
+                .to_string();
+            assert!(
+                crate::params::Params::parse(&raw).is_ok(),
+                "{shape} end_style {end_style}"
+            );
+        }
     }
+    let brick = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"slot","end_style":"square","slot_ratio":1.0,"corner_radius":0.8})
+            .to_string(),
+    )
+    .unwrap();
+    let brick_form = brick.to_form_map();
+    assert_eq!(brick_form.get("end_style"), Some(&json!("square")));
+    assert_eq!(brick_form.get("slot_ratio"), Some(&json!(1.0)));
+    assert_eq!(brick_form.get("corner_radius"), Some(&json!(0.8)));
     let default =
         crate::params::Params::parse(&json!({"faces":[{"body":"A","index":1}]}).to_string())
             .unwrap();
@@ -537,7 +780,10 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
         ("concentric", "hexagonal"),
         ("kumiko", "hexagonal"),
         ("kagome", "hexagonal"),
+        ("isometric_cube", "hexagonal"),
+        ("y_chevron", "hexagonal"),
         ("seigaiha", "hexagonal"),
+        ("shippo", "hexagonal"),
         ("circle", "fibonacci"),
         ("circle", "gradient"),
         ("ice_ray", "hexagonal"),
@@ -565,7 +811,7 @@ fn procedural_sphere_emits_full_dxf_and_respects_cut_depth() {
             .filter(|(cmd, _)| cmd == "sketch.insert_dxf")
         {
             assert!(args.get("plane").is_some(), "{shape}");
-            if matches!(shape, "concentric" | "seigaiha") {
+            if matches!(shape, "concentric" | "seigaiha" | "shippo") {
                 assert!(
                     args["text"].as_str().unwrap().contains("\n42\n"),
                     "{shape}: expected exact DXF arcs"
@@ -1112,6 +1358,104 @@ fn circle_gradient_validation_and_dxf_radii() {
     let min_r = radii.iter().copied().fold(f64::INFINITY, f64::min);
     assert!((max_r - 3.0).abs() < 1e-6);
     assert!(min_r < max_r * 0.65 && min_r >= 0.75 - 1e-6);
+}
+
+#[test]
+fn packed_layout_validation_and_dxf_emission() {
+    // Only circle and polygon accept packed layout; random direction is rejected on gradient.
+    for bad_shape in ["square", "slot", "quatrefoil", "triangle"] {
+        assert!(
+            crate::params::Params::parse(
+                &json!({"faces":[{"body":"A","index":1}],"shape":bad_shape,"dot_grid":"packed"})
+                    .to_string(),
+            )
+            .is_err(),
+            "{bad_shape} should reject packed layout"
+        );
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({
+                "faces":[{"body":"A","index":1}],
+                "shape":"circle",
+                "dot_grid":"gradient",
+                "gradient_dir":"random"
+            })
+            .to_string(),
+        )
+        .is_err()
+    );
+    for ok_shape in ["circle", "polygon"] {
+        for dir in ["radial", "radial_in", "linear", "random"] {
+            let parsed = crate::params::Params::parse(
+                &json!({
+                    "faces":[{"body":"A","index":1}],
+                    "shape":ok_shape,
+                    "dot_grid":"packed",
+                    "gradient_dir":dir,
+                    "size":10,
+                    "min_size":2,
+                    "seed":42
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let form = parsed.to_form_map();
+            assert_eq!(form["dot_grid"], "packed");
+            assert_eq!(form["gradient_dir"], dir);
+            assert_eq!(form["min_size"], 2.0);
+            assert_eq!(form["seed"], 42);
+            assert!(form.get("gap_holes").is_none());
+        }
+    }
+
+    // Flat face apply with Circle + Packed + Linear emits CIRCLE plus automatic boundary curved triangles.
+    let mut model = Model::default();
+    let out = apply(
+        &mut model,
+        json!({
+            "faces":[{"body":"A","index":1}],
+            "shape":"circle",
+            "dot_grid":"packed",
+            "gradient_dir":"linear",
+            "size":12,
+            "min_size":2,
+            "web":1.5,
+            "seed":5
+        }),
+    );
+    assert!(out["total_cells"].as_u64().unwrap() > 10);
+    let dxf = model
+        .commands
+        .iter()
+        .find(|(cmd, _)| cmd == "sketch.insert_dxf")
+        .unwrap()
+        .1["text"]
+        .as_str()
+        .unwrap();
+    assert!(dxf.contains("0\nCIRCLE\n"));
+    assert!(
+        dxf.contains("0\nLWPOLYLINE\n") && dxf.contains("\n42\n-"),
+        "expected curved-triangle star pockets with negative bulges in DXF"
+    );
+
+    // Polygon + Packed + Random emits regular polygons cleanly.
+    let mut poly_model = Model::default();
+    let poly_out = apply(
+        &mut poly_model,
+        json!({
+            "faces":[{"body":"A","index":1}],
+            "shape":"polygon",
+            "sides":6,
+            "dot_grid":"packed",
+            "gradient_dir":"random",
+            "size":8,
+            "min_size":2.5,
+            "web":1.5,
+            "seed":9
+        }),
+    );
+    assert!(poly_out["total_cells"].as_u64().unwrap() > 15);
 }
 
 #[test]
@@ -1672,6 +2016,67 @@ fn coplanar_and_coaxial_multi_face_selections_stitch_seamlessly() {
     );
     assert_eq!(cyl_out["faces_processed"], 2);
     assert!(cyl_out["total_cells"].as_u64().unwrap() > 10);
+
+    // 3. Coplanar rectangle + circular disc (single closed circle edge) must expand
+    // union_domain to the full circle loop so procedural Ice Ray fills the entire disc.
+    let mut disc_model = Model {
+        coplanar_disc: true,
+        ..Default::default()
+    };
+    let disc_out = apply(
+        &mut disc_model,
+        json!({
+            "faces":[{"body":"A","name":"disc"},{"body":"A","name":"rect"}],
+            "shape":"ice_ray",
+            "ice_style":"classic",
+            "stripes":3,
+            "size":6.0,
+            "web":1.5,
+            "seed":0,
+            "irregularity":0.7,
+            "margin":1.5
+        }),
+    );
+    assert_eq!(disc_out["faces_processed"], 2);
+    let disc_dxf = disc_model
+        .commands
+        .iter()
+        .find(|(c, _)| c == "sketch.insert_dxf")
+        .map(|(_, v)| v)
+        .unwrap();
+    let origin = disc_dxf["plane"]["origin"].as_array().unwrap();
+    let x_dir = disc_dxf["plane"]["x_dir"].as_array().unwrap();
+    let y_dir = disc_dxf["plane"]["y_dir"].as_array().unwrap();
+    let o = [
+        origin[0].as_f64().unwrap(),
+        origin[1].as_f64().unwrap(),
+        origin[2].as_f64().unwrap(),
+    ];
+    let xd = [
+        x_dir[0].as_f64().unwrap(),
+        x_dir[1].as_f64().unwrap(),
+        x_dir[2].as_f64().unwrap(),
+    ];
+    let yd = [
+        y_dir[0].as_f64().unwrap(),
+        y_dir[1].as_f64().unwrap(),
+        y_dir[2].as_f64().unwrap(),
+    ];
+    let lines: Vec<&str> = disc_dxf["text"].as_str().unwrap().lines().collect();
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    for w in lines.windows(4) {
+        if w[0] == "10" && w[2] == "20" {
+            let u: f64 = w[1].parse().unwrap();
+            let v: f64 = w[3].parse().unwrap();
+            let wy = o[1] + u * xd[1] + v * yd[1];
+            min_y = min_y.min(wy);
+            max_y = max_y.max(wy);
+        }
+    }
+    assert!(
+        min_y < -55.0 && max_y > -17.0,
+        "expected full disc Y coverage (-61..-11), got {min_y:.2}..{max_y:.2}"
+    );
 }
 
 #[test]

@@ -29,11 +29,20 @@ pub(super) fn sag(r: f64, w: f64) -> f64 {
 pub(super) fn procedural(s: &GridSpec) -> bool {
     s.is_fibonacci()
         || s.is_gradient()
+        || s.is_packed()
+        || s.is_striped_square()
+        || s.is_interlaced_diamond()
+        || s.is_plaid_diamond()
+        || s.is_lattice_quatrefoil()
+        || s.has_circle_gaps()
         || matches!(
             s.shape,
             CellShape::Seigaiha
+                | CellShape::Shippo
                 | CellShape::Kumiko
                 | CellShape::Kagome
+                | CellShape::IsometricCube
+                | CellShape::YChevron
                 | CellShape::Voronoi
                 | CellShape::IceRay
                 | CellShape::LeafVein
@@ -61,9 +70,9 @@ pub(super) fn pattern(
     count: usize,
     angle_deg: f64,
 ) -> Option<CircularPattern> {
-    (count > 1).then(|| CircularPattern {
-        origin: round3(origin),
-        dir: round3(axis),
+    (count > 1).then_some(CircularPattern {
+        origin,
+        dir: axis,
         count,
         angle_deg,
     })
@@ -636,14 +645,15 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
         if d.v_max - d.v_min < spec.size * 0.35 {
             return Ok(plan);
         }
+        let patch_spec = GridSpec {
+            clip: CellClip::Free,
+            ..spec
+        };
         let mut cells = clip_cells_to_boundary(
-            generate_cells(d, &spec, 0.),
+            generate_cells(d, &patch_spec, 0.),
             &poly,
             &[],
-            &GridSpec {
-                clip: CellClip::Free,
-                ..spec
-            },
+            &patch_spec,
             0.,
             false,
         );

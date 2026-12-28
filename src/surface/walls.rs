@@ -599,9 +599,18 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
     let planar_motif = is_plane
         && (params.grid.is_fibonacci()
             || params.grid.is_gradient()
+            || params.grid.is_packed()
+            || params.grid.is_interlaced_diamond()
+            || params.grid.is_plaid_diamond()
+            || params.grid.is_lattice_quatrefoil()
             || matches!(
                 params.grid.shape,
-                CellShape::Kumiko | CellShape::Kagome | CellShape::Seigaiha
+                CellShape::Kumiko
+                    | CellShape::Kagome
+                    | CellShape::Seigaiha
+                    | CellShape::Shippo
+                    | CellShape::IsometricCube
+                    | CellShape::YChevron
             ));
     if planar_motif && region_polys.is_empty() && boundary.outer.len() >= 3 {
         domain = boundary.bounds();
@@ -629,6 +638,7 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
     let gen_domain = if let Some((_, _, union_domain)) = coplanar_stitch
         && region_polys.is_empty()
         && (spec.is_gradient()
+            || spec.is_packed()
             || spec.is_fibonacci()
             || matches!(
                 spec.shape,
@@ -645,6 +655,19 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
             &boundary.outer
         };
         generate_leaf_vein_bounded(domain, outer_for_vein, &boundary.holes, &spec, clip_margin)
+    } else if spec.is_packed() && coplanar_stitch.is_none() && boundary.outer.len() >= 3 {
+        let outer_for_packed = if region_polys.len() == 1 {
+            &region_polys[0].0
+        } else {
+            &boundary.outer
+        };
+        generate_packed_bounded(
+            domain,
+            outer_for_packed,
+            &boundary.holes,
+            &spec,
+            clip_margin,
+        )
     } else {
         generate_cells(gen_domain, &spec, clip_margin)
     };

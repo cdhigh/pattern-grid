@@ -26,7 +26,14 @@ fn make_cell(center: Vec2, size: f64, spec: &GridSpec) -> CellCandidate {
 fn radial_diameter_factor(spec: &GridSpec) -> f64 {
     match spec.shape {
         CellShape::Polygon => 1.0 / (PI / spec.sides.clamp(3, 16) as f64).cos(),
-        CellShape::Slot => spec.slot_ratio.max(1.2),
+        CellShape::Slot => {
+            let r = spec.slot_ratio.max(1.0);
+            if spec.stripe_end == StripeEnd::Square {
+                r.hypot(1.0)
+            } else {
+                r
+            }
+        }
         _ => 1.0,
     }
 }
@@ -35,7 +42,7 @@ fn radial_diameter_factor(spec: &GridSpec) -> f64 {
 fn linear_extents(spec: &GridSpec, d: f64) -> (f64, f64) {
     match spec.shape {
         CellShape::Circle | CellShape::Quatrefoil => (d, d),
-        CellShape::Slot => (d * spec.slot_ratio.max(1.2), d),
+        CellShape::Slot => (d * spec.slot_ratio.max(1.0), d),
         CellShape::Polygon => {
             let probe = build_single_cell(
                 [0., 0.],

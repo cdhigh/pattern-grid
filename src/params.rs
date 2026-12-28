@@ -78,15 +78,28 @@ impl Params {
         let shape_name = choice("shape", "polygon");
         let shape = serde_json::from_value(Value::from(shape_name))
             .map_err(|_| invalid("shape", format!("unsupported shape \"{shape_name}\"")))?;
+        let quatrefoil_style = match choice("quatrefoil_style", "classic") {
+            "classic" => QuatrefoilStyle::Classic,
+            "lattice" => QuatrefoilStyle::Lattice,
+            _ => {
+                return Err(invalid(
+                    "quatrefoil_style",
+                    "must be \"classic\" or \"lattice\"",
+                ));
+            }
+        };
+        let is_lattice_quatrefoil =
+            shape == CellShape::Quatrefoil && quatrefoil_style == QuatrefoilStyle::Lattice;
         let dot_grid = match choice("dot_grid", "hexagonal") {
             "square" => DotGrid::Square,
             "hexagonal" => DotGrid::Hexagonal,
             "fibonacci" => DotGrid::Fibonacci,
             "gradient" => DotGrid::Gradient,
+            "packed" => DotGrid::Packed,
             _ => {
                 return Err(invalid(
                     "dot_grid",
-                    "must be \"hexagonal\", \"square\", \"fibonacci\", or \"gradient\"",
+                    "must be \"hexagonal\", \"square\", \"fibonacci\", \"gradient\", or \"packed\"",
                 ));
             }
         };
@@ -101,25 +114,48 @@ impl Params {
                 "\"gradient\" layout is only supported for polygon, circle, slot, or quatrefoil shapes",
             ));
         }
+        if dot_grid == DotGrid::Packed
+            && !is_lattice_quatrefoil
+            && !matches!(shape, CellShape::Circle | CellShape::Polygon)
+        {
+            return Err(invalid(
+                "dot_grid",
+                "\"packed\" layout is only supported for circle or polygon shapes",
+            ));
+        }
         let gradient_dir = match choice("gradient_dir", "radial") {
             "radial" => GradientDir::Radial,
             "radial_in" => GradientDir::RadialIn,
             "linear" => GradientDir::Linear,
+            "random" => GradientDir::Random,
             _ => {
                 return Err(invalid(
                     "gradient_dir",
-                    "must be \"radial\", \"radial_in\", or \"linear\"",
+                    "must be \"radial\", \"radial_in\", \"linear\", or \"random\"",
                 ));
             }
         };
-        let clip = match choice(
-            "clip",
-            if shape == CellShape::Seigaiha {
-                "whole"
-            } else {
-                "snap"
-            },
-        ) {
+        if dot_grid == DotGrid::Gradient
+            && !is_lattice_quatrefoil
+            && gradient_dir == GradientDir::Random
+        {
+            return Err(invalid(
+                "gradient_dir",
+                "\"random\" direction is only supported with Packed layout",
+            ));
+        }
+        let gap_holes = match choice("gap_holes", "none") {
+            "none" => GapHoles::None,
+            "star" => GapHoles::Star,
+            "circle" => GapHoles::Circle,
+            _ => {
+                return Err(invalid(
+                    "gap_holes",
+                    "must be \"none\", \"star\", or \"circle\"",
+                ));
+            }
+        };
+        let clip = match choice("clip", "snap") {
             "snap" => CellClip::Snap,
             "whole" => CellClip::Whole,
             "free" => CellClip::Free,
@@ -148,7 +184,7 @@ impl Params {
             }
         };
         let sides = js_round(num("sides", 6., 3., 16.)?) as usize;
-        let slot_ratio = num("slot_ratio", 2.5, 1.2, 8.)?;
+        let slot_ratio = num("slot_ratio", 2.5, 1.0, 8.)?;
         let stripe_end = match choice("end_style", "rounded") {
             "rounded" => StripeEnd::Rounded,
             "square" => StripeEnd::Square,
@@ -157,6 +193,42 @@ impl Params {
             }
         };
         let rings = js_round(num("rings", 3., 2., 6.)?) as usize;
+        let shippo_style = match choice("shippo_style", "classic") {
+            "classic" => ShippoStyle::Classic,
+            "double" => ShippoStyle::Double,
+            _ => {
+                return Err(invalid("shippo_style", "must be \"classic\" or \"double\""));
+            }
+        };
+        let ice_style = match choice("ice_style", "classic") {
+            "classic" => IceStyle::Classic,
+            "orthogonal" => IceStyle::Orthogonal,
+            _ => {
+                return Err(invalid(
+                    "ice_style",
+                    "must be \"classic\" or \"orthogonal\"",
+                ));
+            }
+        };
+        let diamond_style = match choice("diamond_style", "classic") {
+            "classic" => DiamondStyle::Classic,
+            "interlaced" => DiamondStyle::Interlaced,
+            "plaid" => DiamondStyle::Plaid,
+            _ => {
+                return Err(invalid(
+                    "diamond_style",
+                    "must be \"classic\", \"interlaced\", or \"plaid\"",
+                ));
+            }
+        };
+        let diamond_ratio = num("diamond_ratio", 0.5, 0.15, 0.85)?;
+        let default_stripes = if shape == CellShape::Diamond && diamond_style == DiamondStyle::Plaid
+        {
+            3.
+        } else {
+            1.
+        };
+        let cube_stripes = js_round(num("stripes", default_stripes, 1., 8.)?) as usize;
         let size = num("size", 6., 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
         let corner_radius = num("corner_radius", 0., 0., 100.)?;
@@ -179,15 +251,52 @@ impl Params {
             .and_then(Value::as_array)
             .and_then(|a| a.first().cloned());
         let mut grid = GridSpec::default();
-        if dot_grid == DotGrid::Gradient
+        if (dot_grid == DotGrid::Gradient
+            && !is_lattice_quatrefoil
             && matches!(
                 shape,
                 CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
-            )
+            ))
+            || (dot_grid == DotGrid::Packed
+                && matches!(shape, CellShape::Circle | CellShape::Polygon))
         {
             grid.min_size = num("min_size", 1.5_f64.min(size), 0.4, 500.)?;
             if grid.min_size > size + 1e-9 {
                 return Err(invalid("min_size", "Min size must not exceed Cell size."));
+            }
+        }
+        if shape == CellShape::Diamond && diamond_style == DiamondStyle::Plaid && size < 0.7 - 1e-9
+        {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 0.7 mm for Plaid diamond.",
+            ));
+        }
+        if is_lattice_quatrefoil {
+            let min_size = 2. * web + 0.8;
+            if size < min_size - 1e-9 {
+                return Err(invalid(
+                    "size",
+                    format!(
+                        "Cell size must be at least {min_size:.1} mm for Lattice quatrefoil with {web} mm web."
+                    ),
+                ));
+            }
+        }
+        if (shape == CellShape::Square
+            || (shape == CellShape::IceRay && ice_style == IceStyle::Classic))
+            && cube_stripes > 1
+        {
+            let n = cube_stripes as f64;
+            let slot_w = (size - (n - 1.) * web) / n;
+            if slot_w < 0.2 - 1e-9 {
+                let min_size = (n - 1.) * web + n * 0.2;
+                return Err(invalid(
+                    "size",
+                    format!(
+                        "Cell size must be at least {min_size:.1} mm for {cube_stripes} stripes with {web} mm web."
+                    ),
+                ));
             }
         }
         if shape == CellShape::Concentric {
@@ -263,10 +372,17 @@ impl Params {
             angle_deg,
             dot_grid,
             gradient_dir,
+            gap_holes,
             sides,
             slot_ratio,
             stripe_end,
             rings,
+            quatrefoil_style,
+            shippo_style,
+            ice_style,
+            diamond_style,
+            diamond_ratio,
+            cube_stripes,
             seed,
             irregularity,
             seamless_wrap: v["seamless_wrap"] != false,
@@ -331,11 +447,13 @@ impl Params {
             DotGrid::Square => "square",
             DotGrid::Fibonacci => "fibonacci",
             DotGrid::Gradient => "gradient",
+            DotGrid::Packed => "packed",
         };
         let gradient_dir = match self.grid.gradient_dir {
             GradientDir::Radial => "radial",
             GradientDir::RadialIn => "radial_in",
             GradientDir::Linear => "linear",
+            GradientDir::Random => "random",
         };
         let clip = match self.grid.clip {
             CellClip::Snap => "snap",
@@ -346,6 +464,28 @@ impl Params {
             StripeEnd::Rounded => "rounded",
             StripeEnd::Square => "square",
         };
+        let quatrefoil_style = match self.grid.quatrefoil_style {
+            QuatrefoilStyle::Classic => "classic",
+            QuatrefoilStyle::Lattice => "lattice",
+        };
+        let shippo_style = match self.grid.shippo_style {
+            ShippoStyle::Classic => "classic",
+            ShippoStyle::Double => "double",
+        };
+        let gap_holes = match self.grid.gap_holes {
+            GapHoles::None => "none",
+            GapHoles::Star => "star",
+            GapHoles::Circle => "circle",
+        };
+        let ice_style = match self.grid.ice_style {
+            IceStyle::Classic => "classic",
+            IceStyle::Orthogonal => "orthogonal",
+        };
+        let diamond_style = match self.grid.diamond_style {
+            DiamondStyle::Classic => "classic",
+            DiamondStyle::Interlaced => "interlaced",
+            DiamondStyle::Plaid => "plaid",
+        };
         match self.grid.shape {
             CellShape::Polygon => {
                 m.insert("dot_grid".into(), json!(dot_grid));
@@ -354,14 +494,21 @@ impl Params {
             }
             CellShape::Circle => {
                 m.insert("dot_grid".into(), json!(dot_grid));
+                if matches!(self.grid.dot_grid, DotGrid::Square | DotGrid::Hexagonal) {
+                    m.insert("gap_holes".into(), json!(gap_holes));
+                }
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Quatrefoil => {
-                m.insert("dot_grid".into(), json!(dot_grid));
+                m.insert("quatrefoil_style".into(), json!(quatrefoil_style));
+                if self.grid.quatrefoil_style == QuatrefoilStyle::Classic {
+                    m.insert("dot_grid".into(), json!(dot_grid));
+                }
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Slot => {
                 m.insert("dot_grid".into(), json!(dot_grid));
+                m.insert("end_style".into(), json!(end_style));
                 m.insert("slot_ratio".into(), json!(self.grid.slot_ratio));
                 m.insert("size".into(), json!(self.grid.size));
             }
@@ -373,7 +520,20 @@ impl Params {
                 m.insert("rings".into(), json!(self.grid.rings));
                 m.insert("size".into(), json!(self.grid.size));
             }
-            CellShape::Voronoi | CellShape::IceRay | CellShape::LeafVein => {
+            CellShape::IsometricCube => {
+                m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::IceRay => {
+                m.insert("ice_style".into(), json!(ice_style));
+                if self.grid.ice_style == IceStyle::Classic {
+                    m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                }
+                m.insert("seed".into(), json!(self.grid.seed));
+                m.insert("irregularity".into(), json!(self.grid.irregularity));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Voronoi | CellShape::LeafVein => {
                 m.insert("seed".into(), json!(self.grid.seed));
                 m.insert("irregularity".into(), json!(self.grid.irregularity));
                 m.insert("size".into(), json!(self.grid.size));
@@ -383,17 +543,36 @@ impl Params {
                 m.insert("ring_spacing".into(), json!(self.grid.ring_spacing));
                 m.insert("hub_diameter".into(), json!(self.grid.hub_diameter));
             }
-            CellShape::Square
-            | CellShape::Diamond
-            | CellShape::Triangle
-            | CellShape::Kumiko
-            | CellShape::Kagome => {
+            CellShape::Square => {
+                m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                if self.grid.cube_stripes > 1 {
+                    m.insert("end_style".into(), json!(end_style));
+                }
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Shippo => {
+                m.insert("shippo_style".into(), json!(shippo_style));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Diamond => {
+                m.insert("diamond_style".into(), json!(diamond_style));
+                if self.grid.diamond_style == DiamondStyle::Interlaced {
+                    m.insert("diamond_ratio".into(), json!(self.grid.diamond_ratio));
+                } else if self.grid.diamond_style == DiamondStyle::Plaid {
+                    m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                }
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Triangle | CellShape::Kumiko | CellShape::Kagome | CellShape::YChevron => {
                 m.insert("size".into(), json!(self.grid.size));
             }
         }
-        if self.grid.is_gradient() {
+        if self.grid.is_gradient() || self.grid.is_packed() {
             m.insert("gradient_dir".into(), json!(gradient_dir));
             m.insert("min_size".into(), json!(self.grid.min_size));
+        }
+        if self.grid.is_packed() {
+            m.insert("seed".into(), json!(self.grid.seed));
         }
         m.insert("web".into(), json!(self.grid.web));
         if self.grid.supports_corner_radius() {
