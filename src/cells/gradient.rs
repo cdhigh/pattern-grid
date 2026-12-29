@@ -172,9 +172,207 @@ fn generate_linear(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCa
     cells
 }
 
+fn boundary_sdf(
+    p: Vec2,
+    domain: Domain2D,
+    outer: Option<&[Vec2]>,
+    holes: &[Vec<Vec2>],
+    wrap: Option<f64>,
+    margin: f64,
+) -> f64 {
+    let mut d = if let Some(poly) = outer.filter(|o| wrap.is_none() && o.len() >= 3) {
+        let dist = dist_to_poly_edges2(poly, p);
+        if point_in_poly2(poly, p) {
+            dist - margin
+        } else {
+            -dist - margin
+        }
+    } else {
+        let d_v = (p[1] - (domain.v_min + margin)).min((domain.v_max - margin) - p[1]);
+        if wrap.is_some() {
+            d_v
+        } else {
+            let d_u = (p[0] - (domain.u_min + margin)).min((domain.u_max - margin) - p[0]);
+            d_u.min(d_v)
+        }
+    };
+    for h in holes {
+        if h.len() < 3 {
+            continue;
+        }
+        let dh = dist_to_poly_edges2(h, p);
+        let signed = if point_in_poly2(h, p) { -dh } else { dh };
+        d = d.min(signed - margin);
+    }
+    d
+}
+
+fn generate_edge_fade(
+    domain: Domain2D,
+    outer: Option<&[Vec2]>,
+    holes: &[Vec<Vec2>],
+    spec: &GridSpec,
+    margin: f64,
+) -> Vec<CellCandidate> {
+    let width = domain.u_max - domain.u_min;
+    let height = domain.v_max - domain.v_min;
+    if width <= 0. || height <= 0. {
+        return vec![];
+    }
+    let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    let d_max = spec.size.max(0.4);
+    let d_min = spec.min_size.clamp(0.4, d_max);
+    let factor = radial_diameter_factor(spec);
+
+    let eff_domain = if let Some(poly) = outer.filter(|o| wrap.is_none() && o.len() >= 3) {
+        bounds(poly)
+    } else if let Some(w) = wrap {
+        Domain2D {
+            u_min: -0.5 * w,
+            u_max: 0.5 * w,
+            v_min: domain.v_min,
+            v_max: domain.v_max,
+        }
+    } else {
+        domain
+    };
+
+    let fade_ref = if spec.edge_fade > 1e-4 {
+        spec.edge_fade
+    } else {
+        let du = (eff_domain.u_max - eff_domain.u_min).max(1e-3);
+        let dv = (eff_domain.v_max - eff_domain.v_min).max(1e-3);
+        let mut max_sdf = 0.0_f64;
+        for iy in 1..=9 {
+            for ix in 1..=9 {
+                let p = [
+                    eff_domain.u_min + du * (ix as f64 / 10.0),
+                    eff_domain.v_min + dv * (iy as f64 / 10.0),
+                ];
+                max_sdf = max_sdf.max(boundary_sdf(p, eff_domain, outer, holes, wrap, margin));
+            }
+        }
+        (max_sdf - 0.5 * d_max * factor).max(d_max * 1.5).max(1e-3)
+    };
+
+    // Use hexagonal pitch at d_max so every neighbor pair strictly keeps >= spec.web clearance
+    // even as cells smoothly shrink toward the face edges and holes.
+    let hex_spec = GridSpec {
+        dot_grid: DotGrid::Hexagonal,
+        ..*spec
+    };
+    let lp = lattice_pitch(&hex_spec);
+    let mut pitch_x = lp.pitch_x.max(0.4);
+    let mut pitch_y = lp.pitch_y.max(0.4);
+    let aligned = (spec.angle_deg % 180. + 180.) % 180. < 0.5;
+    let seamless = wrap.is_some() && spec.seamless_wrap && aligned;
+    if seamless {
+        let w = wrap.unwrap();
+        let cols = (w / pitch_x).round().max(3.) as i32;
+        pitch_x = w / cols as f64;
+        if matches!(spec.shape, CellShape::Circle | CellShape::Polygon) {
+            pitch_y = pitch_x * (3_f64.sqrt() * 0.5);
+        }
+    }
+
+    let center = spec.anchor_uv.unwrap_or([
+        0.5 * (eff_domain.u_min + eff_domain.u_max),
+        0.5 * (eff_domain.v_min + eff_domain.v_max),
+    ]);
+    let theta = radians(spec.angle_deg);
+    let (sin, cos) = theta.sin_cos();
+    let corners = [
+        [eff_domain.u_min, eff_domain.v_min],
+        [eff_domain.u_max, eff_domain.v_min],
+        [eff_domain.u_max, eff_domain.v_max],
+        [eff_domain.u_min, eff_domain.v_max],
+    ];
+    let (mut lx_min, mut lx_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut ly_min, mut ly_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for c in corners {
+        let rel = sub2(c, center);
+        let lx = rel[0] * cos + rel[1] * sin;
+        let ly = -rel[0] * sin + rel[1] * cos;
+        lx_min = lx_min.min(lx);
+        lx_max = lx_max.max(lx);
+        ly_min = ly_min.min(ly);
+        ly_max = ly_max.max(ly);
+    }
+
+    let row_min = ((ly_min - d_max) / pitch_y).floor() as i64;
+    let row_max = ((ly_max + d_max) / pitch_y).ceil() as i64;
+    let mut cells = Vec::with_capacity(128);
+    for row in row_min..=row_max {
+        if cells.len() >= MAX_CANDIDATES {
+            break;
+        }
+        let ly = row as f64 * pitch_y;
+        let stagger = if row.rem_euclid(2) == 1 {
+            pitch_x * lp.stagger
+        } else {
+            0.0
+        };
+        let (col_min, col_max) = if seamless {
+            let w = wrap.unwrap();
+            let cols = (w / pitch_x).round().max(3.) as i64;
+            let start = ((-0.5 * w - center[0] - stagger) / pitch_x).ceil() as i64;
+            (start, start + cols - 1)
+        } else {
+            (
+                ((lx_min - d_max - stagger) / pitch_x).floor() as i64,
+                ((lx_max + d_max - stagger) / pitch_x).ceil() as i64,
+            )
+        };
+        for col in col_min..=col_max {
+            if cells.len() >= MAX_CANDIDATES {
+                break;
+            }
+            let lx = col as f64 * pitch_x + stagger;
+            let mut pos = [
+                center[0] + lx * cos - ly * sin,
+                center[1] + lx * sin + ly * cos,
+            ];
+            if let Some(w) = wrap {
+                let half = 0.5 * w;
+                pos[0] = (pos[0] + half).rem_euclid(w) - half;
+            }
+            let sdf = boundary_sdf(pos, eff_domain, outer, holes, wrap, margin);
+            if sdf <= 0.0 {
+                continue;
+            }
+            let t = (sdf / fade_ref).clamp(0.0, 1.0);
+            let d_target = d_min + (d_max - d_min) * t;
+            // Shrink smoothly so boundary cells stay cleanly inside margin without harsh clipping.
+            let d_fit = (2.0 * sdf / factor).min(d_target);
+            if d_fit < d_min - 1e-6 {
+                continue;
+            }
+            let d = d_fit.clamp(d_min, d_max);
+            cells.push(make_cell(pos, d, spec));
+        }
+    }
+    cells
+}
+
+pub fn generate_bounded(
+    domain: Domain2D,
+    outer: Option<&[Vec2]>,
+    holes: &[Vec<Vec2>],
+    spec: &GridSpec,
+    margin: f64,
+) -> Vec<CellCandidate> {
+    if spec.gradient_dir == GradientDir::EdgeFade {
+        return generate_edge_fade(domain, outer, holes, spec, margin);
+    }
+    generate(domain, spec, margin)
+}
+
 pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
     if spec.gradient_dir == GradientDir::Linear {
         return generate_linear(domain, spec, margin);
+    }
+    if spec.gradient_dir == GradientDir::EdgeFade {
+        return generate_edge_fade(domain, None, &[], spec, margin);
     }
 
     let width = domain.u_max - domain.u_min;
@@ -515,5 +713,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn edge_fade_gradient_shrinks_toward_outer_border_and_holes_while_keeping_web() {
+        let outer = vec![[-35., -25.], [35., -25.], [35., 25.], [-35., 25.]];
+        let hole = vec![[-5., -5.], [5., -5.], [5., 5.], [-5., 5.]];
+        let domain = bounds(&outer);
+        let spec = GridSpec {
+            shape: CellShape::Circle,
+            dot_grid: DotGrid::Gradient,
+            gradient_dir: GradientDir::EdgeFade,
+            size: 6.0,
+            min_size: 1.5,
+            web: 1.5,
+            ..Default::default()
+        };
+        let cells = generate_bounded(
+            domain,
+            Some(&outer),
+            std::slice::from_ref(&hole),
+            &spec,
+            1.5,
+        );
+        assert!(cells.len() >= 25, "only {} cells", cells.len());
+        let mut min_d = f64::INFINITY;
+        let mut max_d = 0.0_f64;
+        for (i, a) in cells.iter().enumerate() {
+            min_d = min_d.min(a.diameter);
+            max_d = max_d.max(a.diameter);
+            assert!(
+                !point_in_poly2(&hole, a.center),
+                "cell center inside hole: {:?}",
+                a.center
+            );
+            for b in &cells[i + 1..] {
+                let gap = len2(sub2(a.center, b.center)) - (a.diameter + b.diameter) * 0.5;
+                assert!(
+                    gap >= spec.web - 1e-5,
+                    "edge_fade gap {gap} < web {}",
+                    spec.web
+                );
+            }
+        }
+        assert!(
+            max_d > 5.0 && min_d < 3.5,
+            "expected smooth shrink near boundary: min_d={min_d}, max_d={max_d}"
+        );
     }
 }

@@ -30,9 +30,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .validate(true)
         .encode()?;
     let out = target.join("pattern-grid");
-    fs::create_dir_all(out.join("icons"))?;
-    for path in ["plugin.json", "README.md", "icons/pattern-grid.svg"] {
+    for stale in ["swatches", "docs"] {
+        let p = out.join(stale);
+        if p.exists() {
+            fs::remove_dir_all(&p)?;
+        }
+    }
+    let out_icons = out.join("icons");
+    if out_icons.exists() {
+        fs::remove_dir_all(&out_icons)?;
+    }
+    fs::create_dir_all(&out_icons)?;
+    for path in ["plugin.json", "README.md"] {
         fs::copy(path, out.join(path))?;
+    }
+    for entry in fs::read_dir("icons")? {
+        let entry = entry?;
+        let path = entry.path();
+        if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("svg" | "png")
+        ) {
+            fs::copy(&path, out_icons.join(entry.file_name()))?;
+        }
     }
     fs::write(out.join("pattern-grid.wasm"), &component)?;
     fs::write("pattern-grid.wasm", &component)?;

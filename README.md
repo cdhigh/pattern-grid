@@ -28,7 +28,7 @@
 
 ![18 Parametric Pattern Shapes](docs/images/patterns-catalog.png)
 
-- **Flexible Layouts & Variant Styles**: Hexagonal, Square, Fibonacci spiral, **Gradient** (Polygon, Circle, Slot, Quatrefoil), and organic **Packed** circumcircle packing (Circle & Polygon) — supporting **Radial (center → edge)**, **Radial (edge → center)**, **Linear (along angle)**, and **Random (organic)** size transitions with configurable **Min size** and **Seed** (for Circle in non-Whole clip, large residual curved-triangle pockets along the outer boundary are automatically cut out while keeping the interior strictly circular).
+- **Flexible Layouts & Variant Styles**: Hexagonal, Square, Fibonacci spiral, **Gradient** (Polygon, Circle, Slot, Quatrefoil), and organic **Packed** circumcircle packing (Circle & Polygon) — supporting **Radial (center → edge)**, **Radial (edge → center)**, **Linear (along angle)**, **Edge fade (boundary → interior)**, and **Random (organic)** size transitions with configurable **Min size** and **Seed** (for Circle in non-Whole clip, large residual curved-triangle pockets along the outer boundary are automatically cut out while keeping the interior strictly circular).
 
 ![Variant Styles, Hatches & Organic Packing](docs/images/styles-layouts.png)
 - **Flat, Curved & Multi-Face Seamless Stitching**:
@@ -36,9 +36,9 @@
   - **Straight cut** projects along a single direction across planar or curved faces.
   - **Coplanar & Coaxial Stitching**: Selecting multiple coplanar flat faces or coaxial cylindrical bands automatically aligns their coordinate frame, grid phase, and procedural/gradient continuity across face boundaries.
   - **Seamless Across Bends (Optional)**: Enable **Seamless across bends** to unwrap adjacent flat, chamfered, and filleted faces sharing parallel edges into one continuous pattern with no solid border between them.
-- **Cut, Raised, New Body & Invert Modes**: Cut blind recesses, **To Next** first-wall openings (flat faces), or **Through All** perforations (flat faces or straight cut); raise textured grip surfaces; or extrude a standalone **New body** (defaults **Invert (keep frame)** on to produce a single perforated grille body; if **Invert** is unchecked and multiple cell bodies are created, they are automatically grouped into one **PG** browser folder). Toggle **Invert (keep frame)** on flat faces to cut or extrude the surrounding web/frame instead of the cells, with optional **Taper angle** (±45° draft) and exact DXF-arc **Corner radius**.
-- **Region Masks, Keep-outs & Alignment**: Restrict patterns to closed sketch **Region profiles**, exclude **Keep-out profiles** (logos, bosses, mounting holes), pin the layout to an **Origin anchor** (vertex or sketch point), and align the 0° lattice axis to an **Align edge**.
-- **Exact-Arc Edge Clipping & Margins**: Choose **Snap** (cut along grid lines), **Free** (trim to boundary — preserving exact DXF circular arcs on clipped circles, slots, concentric rings, and Seigaiha arcs), or **Whole cells only**, plus a configurable border **Margin**.
+- **Cut, Raised, New Body & Invert Modes**: Cut blind recesses, **To Next** first-wall openings (flat faces), or **Through All** perforations (flat faces or straight cut); raise textured grip surfaces; or extrude a standalone **New body** (defaults **Invert (keep frame)** on to produce a single perforated grille body; if **Invert** is unchecked and multiple cell bodies are created, they are automatically grouped into one **PG** browser folder). Toggle **Invert (keep frame)** on flat faces to cut or extrude the surrounding web/frame instead of the cells, with optional **Taper angle** (±45° draft) and **Corner radius** (**Fillet** exact DXF arcs or **Chamfer** bevels, plus junction smoothing on **Leaf Vein**).
+- **Region Masks, Keep-outs & Alignment**: Restrict patterns to closed sketch **Region profiles** (including arcs, splines/NURBS, and multi-region unions), exclude **Keep-out profiles** (logos, bosses, mounting holes, including hollow/annular keep-outs), pin the layout to an **Origin anchor** (vertex or sketch point), and align the 0° lattice axis to an **Align edge**.
+- **Exact-Arc Edge Clipping, Margins & Edge Fade**: Choose **Snap** (cut along grid lines), **Free** (trim to boundary — preserving exact DXF circular arcs on clipped circles, slots, concentric rings, and Seigaiha arcs), or **Whole cells only**, plus configurable border **Margin** and soft **Edge fade** boundary shrinking.
 - **Editable Saved Patterns, Open Area % & Outdated Detection**: Patterns are collected into a single **PG** timeline folder and saved inside `.sc` designs with live **Open %** reporting, automatic **Outdated** detection after upstream resizes, **Suppress**, and single-Undo **Edit** / **Rebuild** / **Delete**.
 
 ![Curved Surfaces, Cut & Raised Showcase](docs/images/curved-surfaces.png)
@@ -54,7 +54,7 @@
 3. Click **Install plugin…** and select `pattern-grid.zip` (or **Install from URL…** and paste the repository URL).
 4. Review the manifest and click **Install**. No restart is required.
 
-After installation, a single **Pattern Grid** button appears on the **Model** and **Surface** ribbon tabs.
+After installation, a single **Pattern Grid** button appears on the **Model** ribbon tab.
 
 ---
 
@@ -62,10 +62,10 @@ After installation, a single **Pattern Grid** button appears on the **Model** an
 
 ### Creating a Pattern
 
-1. Click **Pattern Grid** on the **Model** or **Surface** tab (or **Plugins › Pattern Grid › Pattern Grid**).
+1. Click **Pattern Grid** on the **Model** tab (or **Plugins › Pattern Grid › Create Pattern**).
 2. Select one or more **Target faces** in the 3D viewport.
-3. Under **Pattern**, choose **Cell shape**, optional **Style** / **Stripes** / **Gap holes** / **End style** / **Layout** / **Gradient direction** / **Min size**, **Cell size**, **Web**, and optional **Corner radius**.
-4. Under **Depth & Edge**, choose **Mode** (**Cut**, **Raised**, or **New body**), optional **Invert (keep frame)**, **Depth mode** (**Distance**, **To Next**, or **Through All** for Cut), **Depth**, optional **Taper angle**, **Edge clip**, and **Margin**.
+3. Under **Pattern**, choose **Cell shape**, optional **Style** / **Stripes** / **Gap holes** / **End style** / **Layout** / **Gradient direction** / **Min size**, **Cell size**, **Web**, and optional **Corner style** & **Corner radius**.
+4. Under **Depth & Edge**, choose **Mode** (**Cut**, **Raised**, or **New body**), optional **Invert (keep frame)**, **Depth mode** (**Distance**, **To Next**, or **Through All** for Cut), **Depth**, optional **Taper angle**, **Edge clip**, **Margin**, and optional **Edge fade**.
 5. *(Optional)* Expand **Region & Alignment (Optional)** to select sketch **Region profiles**, **Keep-out profiles**, an **Origin anchor**, or an **Align edge**.
 6. *(Optional)* Expand **Advanced** to configure **Projection**, **Grid angle**, **Seamless 360°**, **Seamless across bends**, **Max cells**, and **Group as PG**.
 7. Inspect the live 3D preview and click **Run**.

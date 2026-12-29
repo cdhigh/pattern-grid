@@ -785,6 +785,7 @@ fn build_chain(
                         &[],
                         &GridSpec {
                             clip: CellClip::Free,
+                            edge_fade: 0.0,
                             ..spec
                         },
                         0.0,
@@ -851,6 +852,7 @@ fn build_chain(
                         &[],
                         &GridSpec {
                             clip: CellClip::Free,
+                            edge_fade: 0.0,
                             ..spec
                         },
                         seam_margin,
@@ -900,6 +902,7 @@ fn build_chain(
             ];
             let seam_spec = GridSpec {
                 clip: CellClip::Free,
+                edge_fade: 0.0,
                 ..spec
             };
             clip_cells_to_boundary(pass1, &strip_rect, &[], &seam_spec, seam_margin, false)

@@ -99,13 +99,114 @@ pub fn round_cell_corners(cell: &mut CellCandidate, radius: f64) {
     }
 }
 
-/// Apply corner rounding to all polygon cells when `spec.corner_radius > 0`.
+/// Chamfer sharp corners of a polygon `CellCandidate` in place using equal-distance bevels
+/// along adjacent edges (45° chamfer on right-angle corners), emitting straight `vertices`.
+pub fn chamfer_cell_corners(cell: &mut CellCandidate, distance: f64) {
+    if !distance.is_finite()
+        || distance <= 1e-4
+        || cell.kind != CellKind::FreePoly
+        || !cell.arc_outline.is_empty()
+    {
+        return;
+    }
+    let raw = if cell.vertices.len() >= 3 {
+        &cell.vertices
+    } else {
+        return;
+    };
+    let oriented = clip::ccw(raw);
+    let mut pts: Vec<Vec2> = Vec::with_capacity(oriented.len());
+    for &p in oriented.iter() {
+        if pts.last().is_none_or(|&q| dist_sq2(p, q) > 1e-10) {
+            pts.push(p);
+        }
+    }
+    if pts.len() > 1 && dist_sq2(pts[0], *pts.last().unwrap()) <= 1e-10 {
+        pts.pop();
+    }
+    let n = pts.len();
+    if n < 3 {
+        return;
+    }
+
+    let mut edge_len = vec![0.0; n];
+    let mut edge_dir = vec![[0.0; 2]; n];
+    for i in 0..n {
+        let d = sub2(pts[(i + 1) % n], pts[i]);
+        let l = len2(d);
+        if l <= 1e-8 {
+            return;
+        }
+        edge_len[i] = l;
+        edge_dir[i] = [d[0] / l, d[1] / l];
+    }
+
+    let mut setback = vec![0.0; n];
+    for i in 0..n {
+        let u_in = edge_dir[(i + n - 1) % n];
+        let u_out = edge_dir[i];
+        let cross = u_in[0] * u_out[1] - u_in[1] * u_out[0];
+        let dot = dot2(u_in, u_out);
+        let alpha = cross.atan2(dot);
+        if alpha.abs() < 1e-4 || (PI - alpha.abs()) < 1e-4 {
+            continue;
+        }
+        setback[i] = distance;
+    }
+
+    // Clamp setbacks so adjacent chamfers on the same edge never overlap or leave zero-length stubs.
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let sum = setback[i] + setback[next];
+        let max_sum = edge_len[i] * 0.94;
+        if sum > max_sum && sum > 1e-9 {
+            let scale = max_sum / sum;
+            setback[i] *= scale;
+            setback[next] *= scale;
+        }
+    }
+
+    let mut beveled: Vec<Vec2> = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let t = setback[i];
+        if t <= 1e-5 {
+            beveled.push(pts[i]);
+            continue;
+        }
+        let u_in = edge_dir[(i + n - 1) % n];
+        let u_out = edge_dir[i];
+        let p_start = [pts[i][0] - u_in[0] * t, pts[i][1] - u_in[1] * t];
+        let p_end = [pts[i][0] + u_out[0] * t, pts[i][1] + u_out[1] * t];
+        if dist_sq2(p_start, p_end) > 1e-10 {
+            beveled.push(p_start);
+            beveled.push(p_end);
+        } else {
+            beveled.push(pts[i]);
+        }
+    }
+
+    if beveled.len() >= 3 && poly_area2(&beveled).abs() > 1e-6 {
+        cell.outer_radius = radius_sq(&beveled, cell.center).sqrt();
+        cell.vertices = beveled;
+    }
+}
+
+/// Apply corner rounding (fillet) or beveling (chamfer) to all polygon cells when `spec.corner_radius > 0`.
 pub fn apply_corner_radius(cells: &mut [CellCandidate], spec: &GridSpec) {
     if spec.corner_radius <= 1e-4 || !spec.supports_corner_radius() {
         return;
     }
-    for cell in cells {
-        round_cell_corners(cell, spec.corner_radius);
+    match spec.corner_style {
+        CornerStyle::Fillet => {
+            for cell in cells {
+                round_cell_corners(cell, spec.corner_radius);
+            }
+        }
+        CornerStyle::Chamfer => {
+            for cell in cells {
+                chamfer_cell_corners(cell, spec.corner_radius);
+            }
+        }
     }
 }
 
@@ -229,5 +330,53 @@ mod tests {
         assert_eq!(hex.arc_outline.len(), 12);
         let rounded_area = cell_area(&hex);
         assert!(rounded_area > sharp_area * 0.8 && rounded_area < sharp_area);
+    }
+
+    #[test]
+    fn chamfers_square_into_exact_bevels_and_dispatches_via_corner_style() {
+        let mut sq = CellCandidate {
+            kind: CellKind::FreePoly,
+            center: [0., 0.],
+            diameter: 10.,
+            vertices: vec![[-5., -5.], [5., -5.], [5., 5.], [-5., 5.]],
+            ..Default::default()
+        };
+        let spec = GridSpec {
+            shape: CellShape::Square,
+            corner_style: CornerStyle::Chamfer,
+            corner_radius: 2.0,
+            ..Default::default()
+        };
+        apply_corner_radius(std::slice::from_mut(&mut sq), &spec);
+        assert!(
+            sq.arc_outline.is_empty(),
+            "chamfer must emit straight edges"
+        );
+        assert_eq!(sq.vertices.len(), 8);
+        // 10x10 square with 2x2 chamfer on all 4 corners => 100 - 4 * (0.5 * 2 * 2) = 92.
+        let expected_area = 92.0;
+        assert!(
+            (cell_area(&sq) - expected_area).abs() < 1e-6,
+            "got {} vs {}",
+            cell_area(&sq),
+            expected_area
+        );
+
+        // Oversized chamfer clamps safely without degenerate edges.
+        let mut hex = build_single_cell(
+            [0., 0.],
+            &GridSpec {
+                shape: CellShape::Polygon,
+                sides: 6,
+                size: 6.,
+                ..Default::default()
+            },
+            false,
+        );
+        let sharp_area = cell_area(&hex);
+        chamfer_cell_corners(&mut hex, 50.0);
+        assert_eq!(hex.vertices.len(), 12);
+        let beveled_area = cell_area(&hex);
+        assert!(beveled_area > sharp_area * 0.7 && beveled_area < sharp_area);
     }
 }

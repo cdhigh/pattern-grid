@@ -555,10 +555,23 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
     // Preserve real geometric face holes separately from user keep-out zones so Invert mode
     // keeps existing holes open while keeping keep-out zones solid.
     let original_holes = boundary.holes.clone();
+    let mut hollow_keepouts: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = Vec::new();
     for keepout in &ctx.refs.keepouts {
         let poly: Vec<Vec2> = keepout.outer_3d.iter().map(|&p| frame.project(p)).collect();
         if poly.len() >= 3 && poly_area2(&poly).abs() > 1e-4 {
-            boundary.holes.push(Contour::new(poly).ccw());
+            let ko_outer = Contour::new(poly).ccw();
+            let ko_holes: Vec<Vec<Vec2>> = keepout
+                .holes_3d
+                .iter()
+                .map(|h| h.iter().map(|&p| frame.project(p)).collect::<Vec<_>>())
+                .filter(|h| h.len() >= 3 && poly_area2(h).abs() > 1e-4)
+                .map(|h| Contour::new(h).ccw())
+                .collect();
+            if ko_holes.is_empty() {
+                boundary.holes.push(ko_outer);
+            } else {
+                hollow_keepouts.push((ko_outer, ko_holes));
+            }
         }
     }
     let region_polys: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = ctx
@@ -668,6 +681,23 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
             &spec,
             clip_margin,
         )
+    } else if spec.is_gradient()
+        && spec.gradient_dir == GradientDir::EdgeFade
+        && coplanar_stitch.is_none()
+        && boundary.outer.len() >= 3
+    {
+        let outer_for_grad = if region_polys.len() == 1 {
+            &region_polys[0].0
+        } else {
+            &boundary.outer
+        };
+        generate_gradient_bounded(
+            domain,
+            Some(outer_for_grad.as_slice()),
+            &boundary.holes,
+            &spec,
+            clip_margin,
+        )
     } else {
         generate_cells(gen_domain, &spec, clip_margin)
     };
@@ -679,16 +709,26 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
         clip_margin,
         false,
     );
+    if !hollow_keepouts.is_empty() {
+        kept = apply_hollow_keepouts(
+            kept,
+            &boundary.outer,
+            &hollow_keepouts,
+            &spec,
+            clip_margin,
+            false,
+        );
+    }
     if !region_polys.is_empty() {
-        let mut combined = Vec::new();
-        for (outer, reg_holes) in &region_polys {
-            let mut holes = boundary.holes.clone();
-            holes.extend(reg_holes.iter().cloned());
-            let clipped =
-                clip_cells_to_boundary(kept.clone(), outer, &holes, &spec, clip_margin, false);
-            combined.extend(clipped);
-        }
-        kept = combined;
+        let regions_with_holes: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = region_polys
+            .iter()
+            .map(|(outer, reg_holes)| {
+                let mut holes = boundary.holes.clone();
+                holes.extend(reg_holes.iter().cloned());
+                (outer.clone(), holes)
+            })
+            .collect();
+        kept = clip_to_regions(kept, &regions_with_holes, &spec, clip_margin, false);
     }
     let frame_loops = if params.invert && is_plane {
         let mut loops_out = Vec::new();

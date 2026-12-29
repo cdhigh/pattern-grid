@@ -615,6 +615,156 @@ fn edge_face_names(name: &str) -> Vec<&str> {
 fn edge_sample_points(edges: &[ModelEdge]) -> Vec<Vec3> {
     edges.iter().flat_map(|e| [e.start, e.mid, e.end]).collect()
 }
+
+fn cell_outline_points(cell: &CellCandidate) -> &[Vec2] {
+    cell.check_points()
+}
+
+fn point_in_cell(cell: &CellCandidate, p: Vec2) -> bool {
+    if cell.kind == CellKind::Circle {
+        let r = cell.diameter * 0.5;
+        dist_sq2(cell.center, p) < (r - 1e-4).max(0.).powi(2)
+    } else {
+        let poly = cell_outline_points(cell);
+        poly.len() >= 3 && point_in_poly2(poly, p)
+    }
+}
+
+fn segs_cross2(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let orient =
+        |p: Vec2, q: Vec2, r: Vec2| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    o1 * o2 < -1e-9 && o3 * o4 < -1e-9
+}
+
+pub(super) fn cells_overlap(a: &CellCandidate, b: &CellCandidate, wrap_width: Option<f64>) -> bool {
+    let raw_dx = a.center[0] - b.center[0];
+    let dx = if let Some(w) = wrap_width.filter(|&w| w > 1e-3) {
+        let half = 0.5 * w;
+        (raw_dx + half).rem_euclid(w) - half
+    } else {
+        raw_dx
+    };
+    let shift_x = dx - raw_dx; // add to a to bring into b's unwrapped frame
+    let dy = a.center[1] - b.center[1];
+    let r_sum = a.outer_radius + b.outer_radius;
+    let d2 = dx * dx + dy * dy;
+    if d2 >= r_sum * r_sum - 1e-6 {
+        return false;
+    }
+    if d2 <= 1e-4 {
+        return true;
+    }
+    if a.kind == CellKind::Circle && b.kind == CellKind::Circle {
+        let rr = (0.5 * (a.diameter + b.diameter) - 1e-4).max(0.);
+        return d2 < rr * rr;
+    }
+    let a_center = [a.center[0] + shift_x, a.center[1]];
+    if point_in_cell(b, a_center) || point_in_cell(a, [b.center[0] - shift_x, b.center[1]]) {
+        return true;
+    }
+    let pa = cell_outline_points(a);
+    let pb = cell_outline_points(b);
+    if pa.iter().any(|&p| point_in_cell(b, [p[0] + shift_x, p[1]]))
+        || pb.iter().any(|&p| point_in_cell(a, [p[0] - shift_x, p[1]]))
+    {
+        return true;
+    }
+    if pa.len() >= 3 && pb.len() >= 3 {
+        for (a0, a1) in edges2(pa) {
+            let sa0 = [a0[0] + shift_x, a0[1]];
+            let sa1 = [a1[0] + shift_x, a1[1]];
+            for (b0, b1) in edges2(pb) {
+                if segs_cross2(sa0, sa1, b0, b1) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Clip cells to one or more sketch region profiles without emitting duplicate or overlapping
+/// cells when regions intersect (or when a full-cylinder region wraps across the ±π seam).
+pub(super) fn clip_to_regions(
+    cells: Vec<CellCandidate>,
+    regions: &[(Vec<Vec2>, Vec<Vec<Vec2>>)],
+    spec: &GridSpec,
+    margin: f64,
+    wrap_x: bool,
+) -> Vec<CellCandidate> {
+    if regions.is_empty() {
+        return cells;
+    }
+    if regions.len() == 1 {
+        return clip_cells_to_boundary(cells, &regions[0].0, &regions[0].1, spec, margin, wrap_x);
+    }
+    let mut combined: Vec<CellCandidate> = Vec::new();
+    let mut areas: Vec<f64> = Vec::new();
+    for (outer, holes) in regions {
+        let clipped = clip_cells_to_boundary(cells.clone(), outer, holes, spec, margin, wrap_x);
+        for cand in clipped {
+            let cand_area = cell_area(&cand);
+            let mut overlapping = Vec::new();
+            let mut max_existing = 0.0_f64;
+            for (idx, existing) in combined.iter().enumerate() {
+                if cells_overlap(&cand, existing, spec.wrap_width) {
+                    overlapping.push(idx);
+                    max_existing = max_existing.max(areas[idx]);
+                }
+            }
+            if overlapping.is_empty() {
+                combined.push(cand);
+                areas.push(cand_area);
+            } else if cand_area > max_existing + 1e-3 {
+                for idx in overlapping.into_iter().rev() {
+                    combined.swap_remove(idx);
+                    areas.swap_remove(idx);
+                }
+                combined.push(cand);
+                areas.push(cand_area);
+            }
+        }
+    }
+    combined
+}
+
+/// Apply annular (donut-shaped) keep-out profiles that carry interior holes: cells outside the
+/// keep-out outer loop are clipped against it, while cells inside an interior hole of the keep-out
+/// are clipped to that hole and preserved.
+pub(super) fn apply_hollow_keepouts(
+    mut cells: Vec<CellCandidate>,
+    outer_frame: &[Vec2],
+    hollow_keepouts: &[(Vec<Vec2>, Vec<Vec<Vec2>>)],
+    spec: &GridSpec,
+    margin: f64,
+    wrap_x: bool,
+) -> Vec<CellCandidate> {
+    for (ko_outer, ko_holes) in hollow_keepouts {
+        let outside = clip_cells_to_boundary(
+            cells.clone(),
+            outer_frame,
+            std::slice::from_ref(ko_outer),
+            spec,
+            margin,
+            wrap_x,
+        );
+        let hole_regions: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> =
+            ko_holes.iter().map(|h| (h.clone(), vec![])).collect();
+        let inside_holes = clip_to_regions(cells, &hole_regions, spec, margin, wrap_x);
+        cells = outside;
+        for c in inside_holes {
+            if !cells.iter().any(|e| cells_overlap(&c, e, spec.wrap_width)) {
+                cells.push(c);
+            }
+        }
+    }
+    cells
+}
+
 fn cap_center(cells: &mut Vec<CellCandidate>, d: Domain2D, cap: usize) {
     if cells.len() <= cap {
         return;
@@ -794,5 +944,85 @@ mod incident_tests {
                 "F3:blend(F1:+x|F2:blend(F1:+z|F1:-y))"
             ]
         );
+    }
+
+    #[test]
+    fn clip_to_regions_deduplicates_overlapping_regions_and_prefers_unclipped_cell() {
+        use super::*;
+        let domain = Domain2D {
+            u_min: -30.,
+            u_max: 30.,
+            v_min: -20.,
+            v_max: 20.,
+        };
+        let spec = GridSpec {
+            shape: CellShape::Circle,
+            dot_grid: DotGrid::Square,
+            size: 6.,
+            web: 2.,
+            clip: CellClip::Free,
+            ..Default::default()
+        };
+        let raw = generate_cells(domain, &spec, 1.0);
+        // Two overlapping rectangles: [-25..5] and [-5..25], overlapping across x in [-5..5].
+        let r1 = vec![[-25., -15.], [5., -15.], [5., 15.], [-25., 15.]];
+        let r2 = vec![[-5., -15.], [25., -15.], [25., 15.], [-5., 15.]];
+        let kept = clip_to_regions(raw, &[(r1, vec![]), (r2, vec![])], &spec, 1.0, false);
+        assert!(kept.len() >= 10);
+        // Zero overlapping / duplicate cells anywhere in the result.
+        for (i, a) in kept.iter().enumerate() {
+            for b in &kept[i + 1..] {
+                assert!(
+                    !cells_overlap(a, b, None),
+                    "found overlapping duplicate cells at {:?} and {:?}",
+                    a.center,
+                    b.center
+                );
+            }
+        }
+        // A cell centered right on x=0 (strictly inside the overlap) should be full-area circle.
+        let center_cell = kept
+            .iter()
+            .min_by(|a, b| len2(a.center).total_cmp(&len2(b.center)))
+            .unwrap();
+        assert_eq!(center_cell.kind, CellKind::Circle);
+    }
+
+    #[test]
+    fn apply_hollow_keepouts_excludes_ring_but_keeps_inner_hole_cells() {
+        use super::*;
+        let outer = vec![[-30., -30.], [30., -30.], [30., 30.], [-30., 30.]];
+        let ko_outer = vec![[-16., -16.], [16., -16.], [16., 16.], [-16., 16.]];
+        let ko_inner = vec![[-8., -8.], [8., -8.], [8., 8.], [-8., 8.]];
+        let spec = GridSpec {
+            shape: CellShape::Circle,
+            dot_grid: DotGrid::Square,
+            size: 4.0,
+            web: 1.5,
+            clip: CellClip::Whole,
+            ..Default::default()
+        };
+        let raw = generate_cells(bounds(&outer), &spec, 1.0);
+        let kept = apply_hollow_keepouts(
+            raw,
+            &outer,
+            &[(ko_outer, vec![ko_inner])],
+            &spec,
+            1.0,
+            false,
+        );
+        let has_inner = kept
+            .iter()
+            .any(|c| c.center[0].abs() < 6. && c.center[1].abs() < 6.);
+        let has_outside = kept
+            .iter()
+            .any(|c| c.center[0].abs() > 18. || c.center[1].abs() > 18.);
+        let in_ring = kept.iter().any(|c| {
+            let m = c.center[0].abs().max(c.center[1].abs());
+            m > 8.5 && m < 15.5
+        });
+        assert!(has_inner, "cells inside keepout inner hole should survive");
+        assert!(has_outside, "cells outside keepout should survive");
+        assert!(!in_ring, "cells in annular keepout ring must be excluded");
     }
 }

@@ -18,6 +18,7 @@ mod stripe;
 pub use clip::clip_cells_to_boundary;
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
 pub use fillet::{apply_corner_radius, cell_area};
+pub use gradient::generate_bounded as generate_gradient_bounded;
 pub use leaf_vein::generate_bounded as generate_leaf_vein_bounded;
 pub(crate) use leaf_vein::simplify_for_sphere as simplify_leaf_vein_for_sphere;
 pub use packed::generate_bounded as generate_packed_bounded;
@@ -66,7 +67,16 @@ pub enum GradientDir {
     Radial,
     RadialIn,
     Linear,
+    EdgeFade,
     Random,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerStyle {
+    #[default]
+    Fillet,
+    Chamfer,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,7 +144,9 @@ pub struct GridSpec {
     pub size: f64,
     pub min_size: f64,
     pub web: f64,
+    pub corner_style: CornerStyle,
     pub corner_radius: f64,
+    pub edge_fade: f64,
     pub angle_deg: f64,
     pub dot_grid: DotGrid,
     pub gradient_dir: GradientDir,
@@ -167,7 +179,9 @@ impl Default for GridSpec {
             size: 6.,
             min_size: 1.5,
             web: 1.5,
+            corner_style: CornerStyle::Fillet,
             corner_radius: 0.,
+            edge_fade: 0.,
             angle_deg: 0.,
             dot_grid: DotGrid::Hexagonal,
             gradient_dir: GradientDir::Radial,
@@ -184,7 +198,7 @@ impl Default for GridSpec {
             cube_stripes: 1,
             spokes: 8,
             ring_spacing: 6.,
-            hub_diameter: 4.,
+            hub_diameter: 6.,
             seed: 0,
             irregularity: 0.7,
             wrap_width: None,
@@ -240,10 +254,34 @@ impl GridSpec {
                 | CellShape::YChevron
                 | CellShape::IceRay
                 | CellShape::Voronoi
+                | CellShape::LeafVein
         ) || (self.shape == CellShape::Square
             && (self.cube_stripes <= 1 || self.stripe_end == StripeEnd::Square))
             || (matches!(self.shape, CellShape::Stripe | CellShape::Slot)
                 && self.stripe_end == StripeEnd::Square)
+    }
+
+    pub fn supports_corner_style(&self) -> bool {
+        self.supports_corner_radius() && self.shape != CellShape::LeafVein
+    }
+
+    pub fn supports_edge_fade(&self) -> bool {
+        !self.is_gradient()
+            && !self.is_packed()
+            && !self.is_lattice_quatrefoil()
+            && !self.is_striped_square()
+            && !self.is_interlaced_diamond()
+            && !self.is_plaid_diamond()
+            && matches!(
+                self.shape,
+                CellShape::Polygon
+                    | CellShape::Square
+                    | CellShape::Diamond
+                    | CellShape::Triangle
+                    | CellShape::Circle
+                    | CellShape::Slot
+                    | CellShape::Quatrefoil
+            )
     }
 
     pub(crate) fn centered_motif(&self) -> bool {

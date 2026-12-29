@@ -1815,7 +1815,12 @@ fn build_leaf_veins_local(
     };
     let segments = Veins::new(width / pitch_x, height / pitch, layout, irr).grow(&mut rng, inside);
     let blend = if layout == Layout::Panel { 1.23 } else { 1.08 };
-    let smin_k_fine = (web * blend).min(0.46 * size).max(0.45 * web) as f32;
+    let smin_k_base = (web * blend).min(0.46 * size).max(0.45 * web);
+    let smin_k_fine = if spec.corner_radius > 1e-4 {
+        (smin_k_base + spec.corner_radius * 1.4).min((0.92 * size).max(smin_k_base))
+    } else {
+        smin_k_base
+    } as f32;
     let frame_k_fine = (smin_k_fine * 0.78).max(0.35 * web as f32);
     let splat_pad_fine = f64::from(smin_k_fine);
 
@@ -2689,6 +2694,36 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn corner_radius_smooths_leaf_vein_junctions() {
+        let base_spec = GridSpec {
+            shape: CellShape::LeafVein,
+            size: 8.0,
+            web: 1.5,
+            seed: 2,
+            irregularity: 0.6,
+            corner_radius: 0.0,
+            ..Default::default()
+        };
+        let rounded_spec = GridSpec {
+            corner_radius: 2.5,
+            ..base_spec
+        };
+        let d = rect_domain(60.0, 90.0);
+        let base_cells = generate(d, &base_spec, 1.5);
+        let rounded_cells = generate(d, &rounded_spec, 1.5);
+        assert!(base_cells.len() >= 15 && rounded_cells.len() >= 15);
+        let base_area: f64 = base_cells.iter().map(cell_area).sum();
+        let rounded_area: f64 = rounded_cells.iter().map(cell_area).sum();
+        assert!(
+            rounded_area < base_area * 0.99,
+            "larger junction fillet should measurably round corners and trim corner area ({rounded_area} vs {base_area})"
+        );
+        for c in &rounded_cells {
+            assert!(c.arc_outline.len() >= 3);
         }
     }
 }

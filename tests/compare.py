@@ -117,7 +117,9 @@ def install(cli, work, tag, wasm, fuel=None):
             package.writestr("plugin.json", json.dumps(manifest_data))
         else:
             package.write(ROOT / "plugin.json", "plugin.json")
-        package.write(ROOT / "icons/pattern-grid.svg", "icons/pattern-grid.svg")
+        for icon in sorted((ROOT / "icons").iterdir()):
+            if icon.suffix in (".svg", ".png"):
+                package.write(icon, f"icons/{icon.name}")
         package.write(wasm, "pattern-grid.wasm")
     flags = ["--plugins-dir", directory / "apps", "--keep-plugin-approvals"]
     install_params = {"path": str(archive)}

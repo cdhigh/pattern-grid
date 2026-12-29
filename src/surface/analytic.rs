@@ -192,6 +192,71 @@ fn pick(ctx: &mut Context, i: &FaceInput, pt: Vec3) -> Result<Vec3> {
     let on = ctx.classify(i.body, &[pt], Some(&i.face.name))?[0].class == "on";
     Ok(round3(if on { pt } else { i.pick_point }))
 }
+
+/// Project a closed 3D sketch loop onto a cylinder's unwrapped `(u, v)` plane continuously so
+/// loops crossing the `±π` seam never tear across the circumference. On full cylinders, loops
+/// straddling `±πr` emit both seam-shifted copies so cells on either side are clipped cleanly.
+fn project_cyl_loop(
+    pts_3d: &[Vec3],
+    origin: Vec3,
+    axis: Vec3,
+    rad: Vec3,
+    tan: Vec3,
+    r: f64,
+    full: bool,
+) -> Vec<Vec<Vec2>> {
+    if pts_3d.len() < 3 || r <= 1e-6 {
+        return vec![];
+    }
+    let w = TAU * r;
+    let mut prev_theta: Option<f64> = None;
+    let mut poly = Vec::with_capacity(pts_3d.len());
+    let (mut u_lo, mut u_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &pt in pts_3d {
+        let rel = sub3(pt, origin);
+        let v = dot3(rel, axis);
+        let rv = axial(rel, axis);
+        let raw = dot3(rv, tan).atan2(dot3(rv, rad));
+        let theta = match prev_theta {
+            None => raw,
+            Some(prev) => prev + wrap_angle(raw - prev),
+        };
+        prev_theta = Some(theta);
+        let u = theta * r;
+        u_lo = u_lo.min(u);
+        u_hi = u_hi.max(u);
+        poly.push([u, v]);
+    }
+    if poly_area2(&poly).abs() <= 1e-4 {
+        return vec![];
+    }
+    if poly_area2(&poly) < 0.0 {
+        poly.reverse();
+    }
+    // Shift the unwrapped polygon by an integer number of turns so its midpoint lies in [-w/2, w/2).
+    let u_mid = 0.5 * (u_lo + u_hi);
+    let turns = (u_mid / w).round();
+    if turns != 0.0 {
+        let shift = -turns * w;
+        for p in &mut poly {
+            p[0] += shift;
+        }
+        u_lo += shift;
+        u_hi += shift;
+    }
+    let mut out = vec![poly.clone()];
+    if full {
+        let half_w = 0.5 * w;
+        if u_lo < -half_w - 1e-6 {
+            out.push(poly.iter().map(|&[u, v]| [u + w, v]).collect());
+        }
+        if u_hi > half_w + 1e-6 {
+            out.push(poly.iter().map(|&[u, v]| [u - w, v]).collect());
+        }
+    }
+    out
+}
+
 pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan> {
     let CylinderInfo {
         origin: raw_o,
@@ -286,56 +351,63 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
     } else {
         pick(ctx, i, surface([0., mid]))?
     };
-    let keepout_holes: Vec<Vec<Vec2>> = ctx
-        .refs
-        .keepouts
-        .iter()
-        .map(|k| {
-            k.outer_3d
+    let mut keepout_holes: Vec<Vec<Vec2>> = Vec::new();
+    let mut hollow_keepouts: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = Vec::new();
+    for k in &ctx.refs.keepouts {
+        let outers = project_cyl_loop(&k.outer_3d, o, axis, rad, tan, r, full);
+        if k.holes_3d.is_empty() {
+            keepout_holes.extend(outers);
+        } else {
+            let inner_loops: Vec<Vec<Vec2>> = k
+                .holes_3d
                 .iter()
-                .map(|&pt| project_cyl(pt))
-                .collect::<Vec<_>>()
-        })
-        .filter(|poly| poly.len() >= 3 && poly_area2(poly).abs() > 1e-4)
-        .collect();
+                .flat_map(|h| project_cyl_loop(h, o, axis, rad, tan, r, full))
+                .collect();
+            for ko_outer in outers {
+                if inner_loops.is_empty() {
+                    keepout_holes.push(ko_outer);
+                } else {
+                    hollow_keepouts.push((ko_outer, inner_loops.clone()));
+                }
+            }
+        }
+    }
     let Domain2D {
         u_min: a,
         u_max: b,
         v_min: c,
         v_max: e,
     } = domain;
+    let rect_frame = [[a, c], [b, c], [b, e], [a, e]];
+    let generated = if spec.is_gradient() && spec.gradient_dir == GradientDir::EdgeFade {
+        generate_gradient_bounded(domain, None, &keepout_holes, &spec, p.margin)
+    } else {
+        generate_cells(domain, &spec, p.margin)
+    };
     let mut raw = clip_cells_to_boundary(
-        generate_cells(domain, &spec, p.margin),
-        &[[a, c], [b, c], [b, e], [a, e]],
+        generated,
+        &rect_frame,
         &keepout_holes,
         &spec,
         p.margin,
         full,
     );
+    if !hollow_keepouts.is_empty() {
+        raw = apply_hollow_keepouts(raw, &rect_frame, &hollow_keepouts, &spec, p.margin, full);
+    }
     if !ctx.refs.regions.is_empty() {
-        let mut combined = Vec::new();
+        let mut region_polys: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = Vec::new();
         for reg in &ctx.refs.regions {
-            let outer: Vec<Vec2> = reg.outer_3d.iter().map(|&pt| project_cyl(pt)).collect();
-            if outer.len() < 3 || poly_area2(&outer).abs() <= 1e-4 {
-                continue;
-            }
+            let outers = project_cyl_loop(&reg.outer_3d, o, axis, rad, tan, r, full);
             let mut holes = keepout_holes.clone();
             for h in &reg.holes_3d {
-                let hp: Vec<Vec2> = h.iter().map(|&pt| project_cyl(pt)).collect();
-                if hp.len() >= 3 && poly_area2(&hp).abs() > 1e-4 {
-                    holes.push(hp);
-                }
+                holes.extend(project_cyl_loop(h, o, axis, rad, tan, r, full));
             }
-            combined.extend(clip_cells_to_boundary(
-                raw.clone(),
-                &outer,
-                &holes,
-                &spec,
-                p.margin,
-                full,
-            ));
+            for outer in outers {
+                region_polys.push((outer, holes.clone()));
+            }
         }
-        raw = combined;
+        raw = clip_to_regions(raw, &region_polys, &spec, p.margin, full);
     }
     let cells = filter_cells_by_classify(
         ctx,
@@ -895,6 +967,58 @@ impl Latitudes<'_> {
             used += count;
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod seam_tests {
+    use super::*;
+
+    #[test]
+    fn project_cyl_loop_unwraps_seam_crossing_without_tearing() {
+        let r = 20.0;
+        let w = TAU * r;
+        let origin = [0., 0., 0.];
+        let axis = [0., 0., 1.];
+        let rad = [1., 0., 0.];
+        let tan = [0., 1., 0.];
+        // A narrow 20-degree rectangle centered directly on theta = PI (the ±π seam!).
+        let angles = [PI - 0.17, PI + 0.17, PI + 0.17, PI - 0.17];
+        let zs = [0.0, 0.0, 15.0, 15.0];
+        let pts_3d: Vec<Vec3> = angles
+            .iter()
+            .zip(zs)
+            .map(|(&a, z)| [r * a.cos(), r * a.sin(), z])
+            .collect();
+
+        let loops = project_cyl_loop(&pts_3d, origin, axis, rad, tan, r, true);
+        assert_eq!(
+            loops.len(),
+            2,
+            "seam-crossing loop on full cylinder must emit two shifted copies"
+        );
+        let expected_w = 0.34 * r;
+        for lp in &loops {
+            let (u_min, u_max) = bounds(lp.iter().map(|p| p[0]));
+            let span = u_max - u_min;
+            assert!(
+                (span - expected_w).abs() < 1e-4,
+                "unwrapped span must be {expected_w:.3}, not torn across {w:.1}: got {span:.3}"
+            );
+            assert!(
+                (poly_area2(lp) - expected_w * 15.0).abs() < 1e-2,
+                "loop must stay CCW with exact area"
+            );
+        }
+        // One copy covers the +w/2 side and the other covers the -w/2 side.
+        let mids: Vec<f64> = loops
+            .iter()
+            .map(|lp| {
+                let (u_min, u_max) = bounds(lp.iter().map(|p| p[0]));
+                0.5 * (u_min + u_max)
+            })
+            .collect();
+        assert!((mids[0] - mids[1]).abs() > w - 1e-3);
     }
 }
 

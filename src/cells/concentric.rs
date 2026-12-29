@@ -129,7 +129,7 @@ mod tests {
                 let [outer, _, _, inner] = cell.arc_outline.as_slice() else {
                     panic!("expected two arcs and two straight edges");
                 };
-                for (p, radius) in [(outer.0, 6.5), (inner.0, 2.)] {
+                for (p, radius) in [(outer.0, 7.5), (inner.0, 3.)] {
                     let local = rot2(sub2(p, center), -angle);
                     assert!((local[1] - 0.75).abs() < 1e-8);
                     assert!((len2(local) - (radius + 6. * band as f64)).abs() < 1e-8);

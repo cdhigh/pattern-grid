@@ -71,6 +71,7 @@ struct PackEnv {
     span_a: f64,
     center: Vec2,
     r_ref: f64,
+    edge_fade_ref: f64,
     r_max: f64,
     r_min: f64,
 }
@@ -154,7 +155,7 @@ impl PackEnv {
             .fold(0.0_f64, f64::max);
         let r_ref = (max_corner - margin - r_end).max(1e-3);
 
-        Self {
+        let mut env = Self {
             domain: eff_domain,
             outer: outer_vec,
             has_explicit_outer,
@@ -169,9 +170,28 @@ impl PackEnv {
             span_a,
             center,
             r_ref,
+            edge_fade_ref: 1.0,
             r_max,
             r_min,
-        }
+        };
+        env.edge_fade_ref = if spec.edge_fade > 1e-4 {
+            spec.edge_fade
+        } else {
+            let mut max_sdf = 0.0_f64;
+            let du = (env.domain.u_max - env.domain.u_min).max(1e-3);
+            let dv = (env.domain.v_max - env.domain.v_min).max(1e-3);
+            for iy in 1..=9 {
+                for ix in 1..=9 {
+                    let p = [
+                        env.domain.u_min + du * (ix as f64 / 10.0),
+                        env.domain.v_min + dv * (iy as f64 / 10.0),
+                    ];
+                    max_sdf = max_sdf.max(env.boundary_sdf(p));
+                }
+            }
+            (max_sdf - r_max).max(r_max * 2.0).max(1e-3)
+        };
+        env
     }
 
     /// Exact signed distance inside the playable region (`> 0` means strictly inside
@@ -300,6 +320,11 @@ impl PackEnv {
             }
             GradientDir::RadialIn => {
                 let t = (dist_wrap(p, self.center, self.wrap) / self.r_ref).clamp(0., 1.);
+                self.r_min + (self.r_max - self.r_min) * t
+            }
+            GradientDir::EdgeFade => {
+                let d = self.boundary_sdf(p).max(0.0);
+                let t = (d / self.edge_fade_ref).clamp(0., 1.);
                 self.r_min + (self.r_max - self.r_min) * t
             }
             GradientDir::Random => self.r_max,
@@ -1047,8 +1072,8 @@ fn seed_initial_candidates(
         }
     }
 
-    // 2. Interior probe grid (essential for Radial center seed and non-rim faces).
-    if env.dir == GradientDir::Radial {
+    // 2. Interior probe grid (essential for Radial center seed, EdgeFade interior, and non-rim faces).
+    if matches!(env.dir, GradientDir::Radial | GradientDir::EdgeFade) {
         let noise = rng();
         consider(env.center, 0.25 * env.r_max, noise);
     }
@@ -2140,6 +2165,44 @@ mod tests {
                 let gap =
                     dist_wrap(a.center, b.center, Some(w)) - (a.outer_radius + b.outer_radius);
                 assert!(gap >= cyl_spec.web - 1e-5, "cyl seam gap={gap}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_edge_fade_shrinks_cells_near_boundary_and_keeps_web() {
+        let outer = vec![[-35., -25.], [35., -25.], [35., 25.], [-35., 25.]];
+        let spec = GridSpec {
+            shape: CellShape::Circle,
+            dot_grid: DotGrid::Packed,
+            gradient_dir: GradientDir::EdgeFade,
+            size: 8.0,
+            min_size: 2.0,
+            web: 1.5,
+            seed: 4,
+            clip: CellClip::Whole,
+            ..Default::default()
+        };
+        let cells = generate_bounded(bounds(&outer), &outer, &[], &spec, 1.5);
+        assert!(cells.len() >= 30);
+        let interior_max = cells
+            .iter()
+            .filter(|c| c.center[0].abs() < 12. && c.center[1].abs() < 8.)
+            .map(|c| c.diameter)
+            .fold(0.0_f64, f64::max);
+        let border_min = cells
+            .iter()
+            .filter(|c| c.center[0].abs() > 24. || c.center[1].abs() > 15.)
+            .map(|c| c.diameter)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            interior_max > 5.5 && border_min < 4.5,
+            "expected large interior ({interior_max}) and smaller border ({border_min})"
+        );
+        for (i, a) in cells.iter().enumerate() {
+            for b in &cells[i + 1..] {
+                let gap = len2(sub2(a.center, b.center)) - (a.outer_radius + b.outer_radius);
+                assert!(gap >= spec.web - 1e-5, "packed edge_fade gap={gap}");
             }
         }
     }

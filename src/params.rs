@@ -90,7 +90,12 @@ impl Params {
         };
         let is_lattice_quatrefoil =
             shape == CellShape::Quatrefoil && quatrefoil_style == QuatrefoilStyle::Lattice;
-        let dot_grid = match choice("dot_grid", "hexagonal") {
+        let (layout_field, layout_value) = if shape == CellShape::Slot {
+            ("slot_layout", choice("slot_layout", "hexagonal"))
+        } else {
+            ("dot_grid", choice("dot_grid", "hexagonal"))
+        };
+        let dot_grid = match layout_value {
             "square" => DotGrid::Square,
             "hexagonal" => DotGrid::Hexagonal,
             "fibonacci" => DotGrid::Fibonacci,
@@ -98,7 +103,7 @@ impl Params {
             "packed" => DotGrid::Packed,
             _ => {
                 return Err(invalid(
-                    "dot_grid",
+                    layout_field,
                     "must be \"hexagonal\", \"square\", \"fibonacci\", \"gradient\", or \"packed\"",
                 ));
             }
@@ -127,11 +132,12 @@ impl Params {
             "radial" => GradientDir::Radial,
             "radial_in" => GradientDir::RadialIn,
             "linear" => GradientDir::Linear,
+            "edge_fade" => GradientDir::EdgeFade,
             "random" => GradientDir::Random,
             _ => {
                 return Err(invalid(
                     "gradient_dir",
-                    "must be \"radial\", \"radial_in\", \"linear\", or \"random\"",
+                    "must be \"radial\", \"radial_in\", \"linear\", \"edge_fade\", or \"random\"",
                 ));
             }
         };
@@ -231,7 +237,15 @@ impl Params {
         let cube_stripes = js_round(num("stripes", default_stripes, 1., 8.)?) as usize;
         let size = num("size", 6., 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
+        let corner_style = match choice("corner_style", "fillet") {
+            "fillet" => CornerStyle::Fillet,
+            "chamfer" => CornerStyle::Chamfer,
+            _ => {
+                return Err(invalid("corner_style", "must be \"fillet\" or \"chamfer\""));
+            }
+        };
         let corner_radius = num("corner_radius", 0., 0., 100.)?;
+        let edge_fade = num("edge_fade", 0., 0., 200.)?;
         let region_profiles = v
             .get("region_profiles")
             .and_then(Value::as_array)
@@ -368,7 +382,9 @@ impl Params {
                 size
             },
             web,
+            corner_style,
             corner_radius,
+            edge_fade,
             angle_deg,
             dot_grid,
             gradient_dir,
@@ -453,7 +469,12 @@ impl Params {
             GradientDir::Radial => "radial",
             GradientDir::RadialIn => "radial_in",
             GradientDir::Linear => "linear",
+            GradientDir::EdgeFade => "edge_fade",
             GradientDir::Random => "random",
+        };
+        let corner_style = match self.grid.corner_style {
+            CornerStyle::Fillet => "fillet",
+            CornerStyle::Chamfer => "chamfer",
         };
         let clip = match self.grid.clip {
             CellClip::Snap => "snap",
@@ -507,7 +528,7 @@ impl Params {
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Slot => {
-                m.insert("dot_grid".into(), json!(dot_grid));
+                m.insert("slot_layout".into(), json!(dot_grid));
                 m.insert("end_style".into(), json!(end_style));
                 m.insert("slot_ratio".into(), json!(self.grid.slot_ratio));
                 m.insert("size".into(), json!(self.grid.size));
@@ -575,6 +596,9 @@ impl Params {
             m.insert("seed".into(), json!(self.grid.seed));
         }
         m.insert("web".into(), json!(self.grid.web));
+        if self.grid.supports_corner_style() {
+            m.insert("corner_style".into(), json!(corner_style));
+        }
         if self.grid.supports_corner_radius() {
             m.insert("corner_radius".into(), json!(self.grid.corner_radius));
         }
@@ -594,6 +618,12 @@ impl Params {
         }
         m.insert("clip".into(), json!(clip));
         m.insert("margin".into(), json!(self.margin));
+        if self.grid.supports_edge_fade()
+            || ((self.grid.is_gradient() || self.grid.is_packed())
+                && self.grid.gradient_dir == GradientDir::EdgeFade)
+        {
+            m.insert("edge_fade".into(), json!(self.grid.edge_fade));
+        }
         m.insert("unwrap_bends".into(), json!(self.unwrap_bends));
         m.insert(
             "projection".into(),

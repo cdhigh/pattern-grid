@@ -10,7 +10,7 @@ $plugin = Join-Path $work "pattern-grid"
 $tests = Join-Path $plugin "tests"
 New-Item -ItemType Directory -Path "$plugin/icons", $tests | Out-Null
 Copy-Item -LiteralPath "$Package/plugin.json", "$Package/pattern-grid.wasm" -Destination $plugin
-Copy-Item -LiteralPath "$Package/icons/pattern-grid.svg" -Destination "$plugin/icons"
+Copy-Item -Path "$Package/icons/*" -Destination "$plugin/icons"
 
 function New-TestDesign([string]$Name, [string]$Command, [hashtable]$Parameters) {
     $scriptPath = Join-Path $work "$Name.json"

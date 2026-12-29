@@ -423,6 +423,45 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         let raw = json!({"faces":[{"body":"A","index":1}],"shape":shape}).to_string();
         assert!(crate::params::Params::parse(&raw).is_ok(), "shape {shape}");
     }
+    for field in [
+        "shape",
+        "quatrefoil_style",
+        "dot_grid",
+        "slot_layout",
+        "gap_holes",
+        "shippo_style",
+        "ice_style",
+        "diamond_style",
+    ] {
+        for item in defs[field]["oneOf"].as_array().unwrap() {
+            let rel = item["x-solidcraft-swatch"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{field} option missing x-solidcraft-swatch"));
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("missing swatch {rel}: {e}"));
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{rel} must be PNG");
+            assert!(
+                bytes.len() <= 64 * 1024,
+                "{rel} exceeds 64 KiB swatch limit"
+            );
+            let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+            assert!(
+                (1..=256).contains(&w) && (1..=256).contains(&h),
+                "{rel} dimensions {w}x{h} exceed 256x256 swatch limit"
+            );
+        }
+    }
+    for item in defs["slot_layout"]["oneOf"].as_array().unwrap() {
+        let layout = item["const"].as_str().unwrap();
+        let raw = json!({"faces":[{"body":"A","index":1}],"shape":"slot","slot_layout":layout})
+            .to_string();
+        assert!(
+            crate::params::Params::parse(&raw).is_ok(),
+            "slot_layout {layout}"
+        );
+    }
     for item in defs["dot_grid"]["oneOf"].as_array().unwrap() {
         let layout = item["const"].as_str().unwrap();
         let raw = json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":layout})
@@ -1268,11 +1307,16 @@ fn circle_gradient_validation_and_dxf_radii() {
         .is_err()
     );
     for ok_shape in ["polygon", "circle", "slot", "quatrefoil"] {
+        let layout_key = if ok_shape == "slot" {
+            "slot_layout"
+        } else {
+            "dot_grid"
+        };
         let parsed = crate::params::Params::parse(
             &json!({
                 "faces":[{"body":"A","index":1}],
                 "shape":ok_shape,
-                "dot_grid":"gradient",
+                layout_key:"gradient",
                 "gradient_dir":"linear",
                 "size":6,
                 "min_size":1.5
@@ -1281,7 +1325,7 @@ fn circle_gradient_validation_and_dxf_radii() {
         )
         .unwrap();
         let form = parsed.to_form_map();
-        assert_eq!(form["dot_grid"], "gradient");
+        assert_eq!(form[layout_key], "gradient");
         assert_eq!(form["gradient_dir"], "linear");
         assert_eq!(form["min_size"], 1.5);
     }
@@ -1364,9 +1408,14 @@ fn circle_gradient_validation_and_dxf_radii() {
 fn packed_layout_validation_and_dxf_emission() {
     // Only circle and polygon accept packed layout; random direction is rejected on gradient.
     for bad_shape in ["square", "slot", "quatrefoil", "triangle"] {
+        let layout_key = if bad_shape == "slot" {
+            "slot_layout"
+        } else {
+            "dot_grid"
+        };
         assert!(
             crate::params::Params::parse(
-                &json!({"faces":[{"body":"A","index":1}],"shape":bad_shape,"dot_grid":"packed"})
+                &json!({"faces":[{"body":"A","index":1}],"shape":bad_shape,layout_key:"packed"})
                     .to_string(),
             )
             .is_err(),
@@ -2121,4 +2170,65 @@ fn unwrap_bends_defaults_off_and_unwraps_chamfer_chain_seamlessly() {
     .unwrap();
     assert!(enabled.unwrap_bends);
     assert_eq!(enabled.to_form_map()["unwrap_bends"], json!(true));
+}
+
+#[test]
+fn parses_corner_style_leaf_vein_corner_radius_edge_fade_and_hub_diameter_default() {
+    // 1. Concentric hub_diameter defaults consistently to 6 mm (matching plugin.json).
+    let conc = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"concentric"}).to_string(),
+    )
+    .unwrap();
+    assert!((conc.grid.hub_diameter - 6.0).abs() < 1e-9);
+    assert_eq!(conc.to_form_map()["hub_diameter"], json!(6.0));
+
+    // 2. Corner style (fillet/chamfer) parses and round-trips in form map.
+    let cham = crate::params::Params::parse(
+        &json!({
+            "faces":[{"body":"A","index":1}],
+            "shape":"polygon",
+            "corner_style":"chamfer",
+            "corner_radius":1.2,
+            "edge_fade":8.0
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(cham.grid.corner_style, crate::cells::CornerStyle::Chamfer);
+    assert!((cham.grid.corner_radius - 1.2).abs() < 1e-9);
+    assert!((cham.grid.edge_fade - 8.0).abs() < 1e-9);
+    let fmap = cham.to_form_map();
+    assert_eq!(fmap["corner_style"], json!("chamfer"));
+    assert_eq!(fmap["corner_radius"], json!(1.2));
+    assert_eq!(fmap["edge_fade"], json!(8.0));
+
+    // 3. Leaf Vein supports corner_radius (without corner_style).
+    let lv = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"leaf_vein","corner_radius":1.5})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(lv.grid.supports_corner_radius());
+    assert!(!lv.grid.supports_corner_style());
+    assert_eq!(lv.to_form_map()["corner_radius"], json!(1.5));
+    assert!(!lv.to_form_map().contains_key("corner_style"));
+
+    // 4. GradientDir::EdgeFade works for Gradient and Packed layouts.
+    for layout in ["gradient", "packed"] {
+        let g = crate::params::Params::parse(
+            &json!({
+                "faces":[{"body":"A","index":1}],
+                "shape":"circle",
+                "dot_grid":layout,
+                "gradient_dir":"edge_fade",
+                "edge_fade":10.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(g.grid.gradient_dir, crate::cells::GradientDir::EdgeFade);
+        let gm = g.to_form_map();
+        assert_eq!(gm["gradient_dir"], json!("edge_fade"));
+        assert_eq!(gm["edge_fade"], json!(10.0));
+    }
 }

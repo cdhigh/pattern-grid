@@ -627,10 +627,89 @@ impl<'a> Hole<'a> {
     }
 }
 
+fn scale_cell_about_center(cell: &mut CellCandidate, scale: f64) {
+    let c = cell.center;
+    let lerp = |p: Vec2| [c[0] + (p[0] - c[0]) * scale, c[1] + (p[1] - c[1]) * scale];
+    cell.diameter *= scale;
+    cell.slot_half_len *= scale;
+    cell.outer_radius *= scale;
+    for p in &mut cell.vertices {
+        *p = lerp(*p);
+    }
+    for p in &mut cell.check_points {
+        *p = lerp(*p);
+    }
+    for (p, _) in &mut cell.arc_outline {
+        *p = lerp(*p);
+    }
+}
+
+fn signed_dist_outer(poly: &[Vec2], p: Vec2, skip_x: bool) -> f64 {
+    let mut best_d2 = f64::INFINITY;
+    for (a, b) in edges2(poly) {
+        if skip_x {
+            let [dx, dy] = sub2(b, a);
+            let len = dx.hypot(dy);
+            if len > 1e-8 && (dy / len).abs() > 0.9 {
+                continue;
+            }
+        }
+        let q = closest_on_segment2(a, b, p);
+        best_d2 = best_d2.min(dist_sq2(p, q));
+    }
+    if !best_d2.is_finite() {
+        return f64::INFINITY;
+    }
+    let d = best_d2.sqrt();
+    if point_in_poly2(poly, p) { d } else { -d }
+}
+
+fn apply_edge_fade(
+    candidates: Vec<CellCandidate>,
+    poly: &[Vec2],
+    holes: &[Hole],
+    spec: &GridSpec,
+    margin: f64,
+    skip_x: bool,
+) -> Vec<CellCandidate> {
+    let fade = spec.edge_fade;
+    let mut out = Vec::with_capacity(candidates.len());
+    for mut cell in candidates {
+        let mut sdf = signed_dist_outer(poly, cell.center, skip_x) - margin;
+        for h in holes {
+            let dh = dist_to_poly_edges2(&h.poly, cell.center);
+            let signed_h = if point_in_poly2(&h.poly, cell.center) {
+                -dh
+            } else {
+                dh
+            };
+            sdf = sdf.min(signed_h - margin);
+        }
+        if sdf <= 0.0 {
+            continue;
+        }
+        if sdf < fade || sdf < cell.outer_radius {
+            let min_scale = (0.4 / cell.diameter.max(0.4)).clamp(0.18, 0.95);
+            let t = (sdf / fade).clamp(0.0, 1.0);
+            let target_scale = min_scale + (1.0 - min_scale) * t;
+            let fit_scale = (sdf / cell.outer_radius.max(1e-6)).min(1.0);
+            let scale = target_scale.min(fit_scale);
+            if scale < min_scale - 1e-6 || cell.diameter * scale < 0.4 - 1e-6 {
+                continue;
+            }
+            if scale < 1.0 - 1e-6 {
+                scale_cell_about_center(&mut cell, scale);
+            }
+        }
+        out.push(cell);
+    }
+    out
+}
+
 /// Cut against only the relevant supporting planes. On concave boundaries
 /// the final containment test also covers points near re-entrant corners.
 pub fn clip_cells_to_boundary(
-    candidates: Vec<CellCandidate>,
+    mut candidates: Vec<CellCandidate>,
     outer: &[Vec2],
     holes: &[Vec<Vec2>],
     spec: &GridSpec,
@@ -652,12 +731,18 @@ pub fn clip_cells_to_boundary(
     let poly = ccw(outer);
     let convex = is_convex_ccw2(&poly);
     let outer_bbox = (!convex).then(|| bounds(&poly));
-    let planes = half_planes(&poly, &candidates, spec, margin, skip_x);
     let holes: Vec<_> = holes
         .iter()
         .filter(|p| !p.is_empty())
         .map(|p| Hole::new(p, margin.max(0.) + 1e-3))
         .collect();
+    if spec.edge_fade > 1e-4 && spec.supports_edge_fade() {
+        candidates = apply_edge_fade(candidates, &poly, &holes, spec, margin, skip_x);
+        if candidates.is_empty() {
+            return candidates;
+        }
+    }
+    let planes = half_planes(&poly, &candidates, spec, margin, skip_x);
     let hole_margin = margin - 1e-3;
     let clear = |center: Vec2, vertices: &[Vec2]| {
         holes.iter().all(|h| {
@@ -1012,7 +1097,10 @@ pub fn clip_cells_to_boundary(
         if let Some(arcs) = &exact_arcs {
             clipped = sample_arc_outline(arcs);
         }
-        let (c_area_min, c_edge_min, c_r_min) = if spec.is_gradient() || spec.is_packed() {
+        let (c_area_min, c_edge_min, c_r_min) = if spec.is_gradient()
+            || spec.is_packed()
+            || (spec.edge_fade > 1e-4 && spec.supports_edge_fade())
+        {
             let sz = cell.diameter;
             (
                 (PI * (sz * 0.5) * (sz * 0.5) * 0.05).max(0.02),
@@ -1313,5 +1401,50 @@ mod tests {
         let avg = centroid(&u_shape);
         assert!(!point_in_poly2(&u_shape, avg));
         assert!(point_in_poly2(&u_shape, interior_point(&u_shape)));
+    }
+
+    #[test]
+    fn edge_fade_smoothly_shrinks_boundary_cells_on_regular_grid() {
+        let outer = vec![[-35., -25.], [35., -25.], [35., 25.], [-35., 25.]];
+        let domain = bounds(&outer);
+        let spec = GridSpec {
+            shape: CellShape::Circle,
+            dot_grid: DotGrid::Hexagonal,
+            size: 6.0,
+            web: 1.5,
+            edge_fade: 12.0,
+            clip: CellClip::Free,
+            ..Default::default()
+        };
+        let raw = generate_cells(domain, &spec, 1.5);
+        let faded = clip_cells_to_boundary(raw, &outer, &[], &spec, 1.5, false);
+        assert!(faded.len() >= 25);
+        let interior_d = faded
+            .iter()
+            .filter(|c| c.center[0].abs() < 10. && c.center[1].abs() < 6.)
+            .map(|c| c.diameter)
+            .fold(0.0_f64, f64::max);
+        let border_d = faded
+            .iter()
+            .filter(|c| c.center[0].abs() > 26. || c.center[1].abs() > 16.)
+            .map(|c| c.diameter)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (interior_d - 6.0).abs() < 1e-6,
+            "interior must keep full diameter, got {interior_d}"
+        );
+        assert!(
+            border_d < 4.5,
+            "border cells must shrink smoothly, got {border_d}"
+        );
+        for c in &faded {
+            assert!(
+                c.kind == CellKind::Circle,
+                "faded circles should remain unclipped whole circles"
+            );
+            let r = c.diameter * 0.5;
+            assert!(c.center[0].abs() + r <= 35.0 - 1.5 + 1e-5);
+            assert!(c.center[1].abs() + r <= 25.0 - 1.5 + 1e-5);
+        }
     }
 }
