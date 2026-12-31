@@ -202,8 +202,12 @@ impl Params {
         let shippo_style = match choice("shippo_style", "classic") {
             "classic" => ShippoStyle::Classic,
             "double" => ShippoStyle::Double,
+            "interlocking" => ShippoStyle::Interlocking,
             _ => {
-                return Err(invalid("shippo_style", "must be \"classic\" or \"double\""));
+                return Err(invalid(
+                    "shippo_style",
+                    "must be \"classic\", \"double\", or \"interlocking\"",
+                ));
             }
         };
         let ice_style = match choice("ice_style", "classic") {
@@ -220,14 +224,53 @@ impl Params {
             "classic" => DiamondStyle::Classic,
             "interlaced" => DiamondStyle::Interlaced,
             "plaid" => DiamondStyle::Plaid,
+            "pinwheel" => DiamondStyle::Pinwheel,
+            "chevron" => DiamondStyle::Chevron,
+            "bracketed" => DiamondStyle::Bracketed,
             _ => {
                 return Err(invalid(
                     "diamond_style",
-                    "must be \"classic\", \"interlaced\", or \"plaid\"",
+                    "must be \"classic\", \"interlaced\", \"plaid\", \"pinwheel\", \"chevron\", or \"bracketed\"",
                 ));
             }
         };
         let diamond_ratio = num("diamond_ratio", 0.5, 0.15, 0.85)?;
+        let triangle_style = match choice("triangle_style", "classic") {
+            "classic" => TriangleStyle::Classic,
+            "pinwheel" => TriangleStyle::Pinwheel,
+            "hex_split" => TriangleStyle::HexSplit,
+            "aperture" => TriangleStyle::Aperture,
+            _ => {
+                return Err(invalid(
+                    "triangle_style",
+                    "must be \"classic\", \"pinwheel\", \"hex_split\", or \"aperture\"",
+                ));
+            }
+        };
+        let triangle_ratio = num("triangle_ratio", 0.5, 0.15, 0.85)?;
+        let voronoi_style = match choice("voronoi_style", "classic") {
+            "classic" => VoronoiStyle::Classic,
+            "cvt" => VoronoiStyle::Cvt,
+            "manhattan" => VoronoiStyle::Manhattan,
+            "weighted" => VoronoiStyle::Weighted,
+            _ => {
+                return Err(invalid(
+                    "voronoi_style",
+                    "must be \"classic\", \"cvt\", \"manhattan\", or \"weighted\"",
+                ));
+            }
+        };
+        let concentric_style = match choice("concentric_style", "classic") {
+            "classic" => ConcentricStyle::Classic,
+            "spider_web" => ConcentricStyle::SpiderWeb,
+            "wormhole" => ConcentricStyle::Wormhole,
+            _ => {
+                return Err(invalid(
+                    "concentric_style",
+                    "must be \"classic\", \"spider_web\", or \"wormhole\"",
+                ));
+            }
+        };
         let default_stripes = if shape == CellShape::Diamond && diamond_style == DiamondStyle::Plaid
         {
             3.
@@ -286,6 +329,42 @@ impl Params {
                 "Cell size must be at least 0.7 mm for Plaid diamond.",
             ));
         }
+        if shape == CellShape::Diamond
+            && diamond_style == DiamondStyle::Pinwheel
+            && size < 0.7 - 1e-9
+        {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 0.7 mm for Pinwheel diamond.",
+            ));
+        }
+        if shape == CellShape::Diamond
+            && diamond_style == DiamondStyle::Chevron
+            && size < 0.7 - 1e-9
+        {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 0.7 mm for Chevron diamond.",
+            ));
+        }
+        if shape == CellShape::Diamond
+            && diamond_style == DiamondStyle::Bracketed
+            && size < 0.7 - 1e-9
+        {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 0.7 mm for Bracketed diamond.",
+            ));
+        }
+        if shape == CellShape::Triangle
+            && triangle_style == TriangleStyle::Aperture
+            && size < 1.0 - 1e-9
+        {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 1.0 mm for Aperture triangle.",
+            ));
+        }
         if is_lattice_quatrefoil {
             let min_size = 2. * web + 0.8;
             if size < min_size - 1e-9 {
@@ -314,11 +393,28 @@ impl Params {
             }
         }
         if shape == CellShape::Concentric {
-            let spokes = num("spokes", grid.spokes as f64, 1., 32.)?;
+            let default_spokes = if concentric_style == ConcentricStyle::Wormhole {
+                20.
+            } else {
+                grid.spokes as f64
+            };
+            let spokes = num("spokes", default_spokes, 1., 32.)?;
             if spokes.fract() != 0. {
                 return Err(invalid("spokes", "Radial supports must be a whole number."));
             }
             grid.spokes = spokes as usize;
+            if concentric_style == ConcentricStyle::SpiderWeb && grid.spokes < 3 {
+                return Err(invalid(
+                    "spokes",
+                    "Spider Web concentric pattern requires at least 3 spokes.",
+                ));
+            }
+            if concentric_style == ConcentricStyle::Wormhole && grid.spokes < 6 {
+                return Err(invalid(
+                    "spokes",
+                    "Wormhole concentric pattern requires at least 6 spokes.",
+                ));
+            }
             grid.ring_spacing = num("ring_spacing", grid.ring_spacing, 0.4, 500.)?;
             grid.hub_diameter = num("hub_diameter", grid.hub_diameter, 0., 500.)?;
             if grid.ring_spacing - web < 0.2 - 1e-9 {
@@ -398,6 +494,10 @@ impl Params {
             ice_style,
             diamond_style,
             diamond_ratio,
+            triangle_style,
+            triangle_ratio,
+            voronoi_style,
+            concentric_style,
             cube_stripes,
             seed,
             irregularity,
@@ -492,6 +592,7 @@ impl Params {
         let shippo_style = match self.grid.shippo_style {
             ShippoStyle::Classic => "classic",
             ShippoStyle::Double => "double",
+            ShippoStyle::Interlocking => "interlocking",
         };
         let gap_holes = match self.grid.gap_holes {
             GapHoles::None => "none",
@@ -506,6 +607,26 @@ impl Params {
             DiamondStyle::Classic => "classic",
             DiamondStyle::Interlaced => "interlaced",
             DiamondStyle::Plaid => "plaid",
+            DiamondStyle::Pinwheel => "pinwheel",
+            DiamondStyle::Chevron => "chevron",
+            DiamondStyle::Bracketed => "bracketed",
+        };
+        let triangle_style = match self.grid.triangle_style {
+            TriangleStyle::Classic => "classic",
+            TriangleStyle::Pinwheel => "pinwheel",
+            TriangleStyle::HexSplit => "hex_split",
+            TriangleStyle::Aperture => "aperture",
+        };
+        let voronoi_style = match self.grid.voronoi_style {
+            VoronoiStyle::Classic => "classic",
+            VoronoiStyle::Cvt => "cvt",
+            VoronoiStyle::Manhattan => "manhattan",
+            VoronoiStyle::Weighted => "weighted",
+        };
+        let concentric_style = match self.grid.concentric_style {
+            ConcentricStyle::Classic => "classic",
+            ConcentricStyle::SpiderWeb => "spider_web",
+            ConcentricStyle::Wormhole => "wormhole",
         };
         match self.grid.shape {
             CellShape::Polygon => {
@@ -554,12 +675,19 @@ impl Params {
                 m.insert("irregularity".into(), json!(self.grid.irregularity));
                 m.insert("size".into(), json!(self.grid.size));
             }
-            CellShape::Voronoi | CellShape::LeafVein => {
+            CellShape::Voronoi => {
+                m.insert("voronoi_style".into(), json!(voronoi_style));
+                m.insert("seed".into(), json!(self.grid.seed));
+                m.insert("irregularity".into(), json!(self.grid.irregularity));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::LeafVein => {
                 m.insert("seed".into(), json!(self.grid.seed));
                 m.insert("irregularity".into(), json!(self.grid.irregularity));
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Concentric => {
+                m.insert("concentric_style".into(), json!(concentric_style));
                 m.insert("spokes".into(), json!(self.grid.spokes));
                 m.insert("ring_spacing".into(), json!(self.grid.ring_spacing));
                 m.insert("hub_diameter".into(), json!(self.grid.hub_diameter));
@@ -577,14 +705,24 @@ impl Params {
             }
             CellShape::Diamond => {
                 m.insert("diamond_style".into(), json!(diamond_style));
-                if self.grid.diamond_style == DiamondStyle::Interlaced {
+                if matches!(
+                    self.grid.diamond_style,
+                    DiamondStyle::Interlaced | DiamondStyle::Chevron | DiamondStyle::Bracketed
+                ) {
                     m.insert("diamond_ratio".into(), json!(self.grid.diamond_ratio));
                 } else if self.grid.diamond_style == DiamondStyle::Plaid {
                     m.insert("stripes".into(), json!(self.grid.cube_stripes));
                 }
                 m.insert("size".into(), json!(self.grid.size));
             }
-            CellShape::Triangle | CellShape::Kumiko | CellShape::Kagome | CellShape::YChevron => {
+            CellShape::Triangle => {
+                m.insert("triangle_style".into(), json!(triangle_style));
+                if self.grid.triangle_style == TriangleStyle::Aperture {
+                    m.insert("triangle_ratio".into(), json!(self.grid.triangle_ratio));
+                }
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Kumiko | CellShape::Kagome | CellShape::YChevron => {
                 m.insert("size".into(), json!(self.grid.size));
             }
         }
@@ -633,7 +771,7 @@ impl Params {
                 "conformal"
             }),
         );
-        if self.grid.shape != CellShape::Voronoi {
+        if self.grid.shape != CellShape::Voronoi || self.grid.is_manhattan_voronoi() {
             m.insert("angle".into(), json!(self.grid.angle_deg));
         }
         m.insert("seamless_wrap".into(), json!(self.grid.seamless_wrap));

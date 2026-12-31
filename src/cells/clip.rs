@@ -529,6 +529,7 @@ fn half_planes(
         && !spec.is_fibonacci()
         && !spec.is_gradient()
         && !spec.is_packed()
+        && !spec.is_aperture_triangle()
         && !matches!(
             spec.shape,
             CellShape::Voronoi
@@ -564,8 +565,13 @@ fn half_planes(
             if y.abs() > 0.985 && py > 1e-3 {
                 // Interlocking tips extend beyond row midlines.
                 let interlock = (spec.shape == CellShape::Shippo
-                    && spec.shippo_style == ShippoStyle::Classic)
+                    && matches!(
+                        spec.shippo_style,
+                        ShippoStyle::Classic | ShippoStyle::Interlocking
+                    ))
                     || spec.is_lattice_quatrefoil()
+                    || spec.is_pinwheel_diamond()
+                    || spec.is_styled_triangle()
                     || (spec.shape == CellShape::Seigaiha
                         || (spec.shape == CellShape::Diamond && !spec.is_interlaced_diamond())
                         || (spec.shape == CellShape::Polygon
@@ -772,6 +778,44 @@ pub fn clip_cells_to_boundary(
             (eff * 0.08).clamp(0.04, 0.22),
             (eff * 0.16).clamp(0.08, 0.45),
         )
+    } else if spec.is_pinwheel_diamond() {
+        let eff = (spec.size * 0.35).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.06),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_chevron_diamond() {
+        let ratio = spec.diamond_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * ratio.min(1. - ratio)).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.06),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_bracketed_diamond() {
+        let t = 0.05 + 0.5 * spec.diamond_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * t).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_trapezoid_triangle() {
+        let eff = (spec.size * 0.5).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.06),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_aperture_triangle() {
+        let alpha = 0.20 + 0.60 * spec.triangle_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * alpha.min(1. - alpha) * 0.5).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
     } else if spec.has_circle_gaps() {
         let eff = (spec.size * 0.25).max(0.2);
         (
@@ -786,7 +830,12 @@ pub fn clip_cells_to_boundary(
             (eff * 0.08).clamp(0.04, 0.22),
             (eff * 0.16).clamp(0.08, 0.45),
         )
-    } else if spec.shape == CellShape::Shippo && spec.shippo_style == ShippoStyle::Double {
+    } else if spec.shape == CellShape::Shippo
+        && matches!(
+            spec.shippo_style,
+            ShippoStyle::Double | ShippoStyle::Interlocking
+        )
+    {
         let eff = (spec.size * 0.35).max(0.2);
         (
             (eff * eff * 0.25).max(0.08),
@@ -905,6 +954,9 @@ pub fn clip_cells_to_boundary(
         if spec.shape == CellShape::YChevron
             || spec.is_orthogonal_ice_ray()
             || spec.is_interlaced_diamond()
+            || spec.is_chevron_diamond()
+            || spec.is_bracketed_diamond()
+            || spec.is_manhattan_voronoi()
         {
             let mut pieces = vec![convex_polygon(&mut cell)];
             if !inside {

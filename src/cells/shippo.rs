@@ -1,11 +1,37 @@
 //! Shippo (七宝纹 / overlapping circles) exact circular-arc tessellation.
 //!
-//! Circles of centerline radius `r` sit on a centered-square lattice with spacing
-//! `2r` along X, `r` along Y, and half-pitch stagger (`0.5`). Each unit cell centered
-//! at a 4-petal flower junction owns 3 openings with exact constant rib width `web`:
-//! - 1 four-pointed concave curvilinear star centered at `(r, 0)`
-//! - 2 diagonal vesica-piscis lenses centered at `(0.5r, 0.5r)` and `(1.5r, 0.5r)`
+//! Supports three exact-arc styles with constant rib width `web`:
+//! - `Classic`: centered-square overlapping circles (`2r × r`, stagger `0.5`) with
+//!   1 four-pointed concave star and 2 diagonal vesica-piscis lenses per unit cell.
+//! - `Double`: full square-grid overlapping circles (`r × r`) with 1 diamond,
+//!   4 corner shields, and 2 edge spindles per unit cell.
+//! - `Interlocking`: triangular-lattice (`a × a√3/2`, stagger `0.5`) woven overlapping
+//!   circles (`R = 0.72a`) with 1 three-arm concave star and 2 curved Reuleaux triangles
+//!   per unit cell.
 use super::*;
+
+const INTERLOCKING_R: f64 = 0.72;
+
+fn circle_intersections(c1: Vec2, r1: f64, c2: Vec2, r2: f64) -> Option<(Vec2, Vec2)> {
+    let diff = sub2(c2, c1);
+    let d = len2(diff);
+    if d <= 1e-9 || d >= r1 + r2 - 1e-9 || d <= (r1 - r2).abs() + 1e-9 {
+        return None;
+    }
+    let a = (r1 * r1 - r2 * r2 + d * d) / (2. * d);
+    let h_sq = r1 * r1 - a * a;
+    if h_sq <= 0. {
+        return None;
+    }
+    let h = h_sq.sqrt();
+    let ux = diff[0] / d;
+    let uy = diff[1] / d;
+    let mx = c1[0] + a * ux;
+    let my = c1[1] + a * uy;
+    let nx = -uy * h;
+    let ny = ux * h;
+    Some(([mx + nx, my + ny], [mx - nx, my - ny]))
+}
 
 fn angle_from(center: Vec2, p: Vec2) -> f64 {
     (p[1] - center[1]).atan2(p[0] - center[0])
@@ -175,7 +201,7 @@ pub(super) fn make_tri_star(
     })
 }
 
-/// Centerline circle radius `R` for `Classic` or `Double` Shippo.
+/// Centerline circle radius `R` (`Classic`/`Double`) or triangular lattice spacing `a` (`Interlocking`).
 #[inline]
 pub(super) fn radius(size: f64, web: f64, style: ShippoStyle) -> f64 {
     match style {
@@ -183,6 +209,10 @@ pub(super) fn radius(size: f64, web: f64, style: ShippoStyle) -> f64 {
         // Keeps spindle minor openings safely open even at high web-to-size ratios
         // (spindle vanishes only when web >= (sqrt(5)-2)*R, i.e. R <= 4.236*web).
         ShippoStyle::Double => size / (3_f64.sqrt() - 1.) + 4.5 * web,
+        // Sets the 3-arm star waist (0.56*a - web) directly to `size` while keeping
+        // the Reuleaux triangles (0.285*a - web) cleanly open at high web-to-size ratios
+        // and under seamless cylinder scaling.
+        ShippoStyle::Interlocking => ((size + web) / 0.56).max(4.6 * web),
     }
 }
 
@@ -191,6 +221,7 @@ pub(super) fn cells(r: f64, web: f64, style: ShippoStyle, angle_deg: f64) -> Vec
     match style {
         ShippoStyle::Classic => classic_cells(r, web, angle_deg),
         ShippoStyle::Double => double_cells(r, web, angle_deg),
+        ShippoStyle::Interlocking => interlocking_cells(r, web, angle_deg),
     }
 }
 
@@ -360,6 +391,121 @@ fn double_cells(r: f64, web: f64, angle_deg: f64) -> Vec<CellCandidate> {
     out
 }
 
+fn make_interlocking_star(
+    a: f64,
+    r_in: f64,
+    r_out: f64,
+    nbr: &[Vec2; 6],
+    rad: f64,
+) -> Option<CellCandidate> {
+    let clear_half = a - r_out;
+    if r_in <= 0.05 || clear_half <= 0.05 {
+        return None;
+    }
+    let origin = [0., 0.];
+    let mut pairs = Vec::with_capacity(3);
+    for k in [0, 2, 4] {
+        let nb = nbr[k];
+        let (p_plus, p_minus) = circle_intersections(origin, r_in, nb, r_out)?;
+        pairs.push((p_minus, p_plus, nb));
+    }
+    let mut segs = Vec::with_capacity(6);
+    for i in 0..3 {
+        let (p_minus, p_plus, nb) = pairs[i];
+        let next_minus = pairs[(i + 1) % 3].0;
+        let s_concave = cw_sweep(angle_from(nb, p_minus), angle_from(nb, p_plus));
+        let s_convex = ccw_sweep(angle_from(origin, p_plus), angle_from(origin, next_minus));
+        if s_concave >= -1e-4 || s_concave <= -PI || s_convex <= 1e-4 || s_convex >= TAU / 3. {
+            return None;
+        }
+        segs.push((p_minus, nb, r_out, s_concave));
+        segs.push((p_plus, origin, r_in, s_convex));
+    }
+    let (arc_outline, vertices) = sample_arc_segments(&segs, rad);
+    Some(CellCandidate {
+        kind: CellKind::FreePoly,
+        center: origin,
+        diameter: 2. * clear_half,
+        outer_radius: radius_sq(&vertices, origin).sqrt(),
+        vertices,
+        arc_outline,
+        ..Default::default()
+    })
+}
+
+fn make_interlocking_triangle(
+    c_a: Vec2,
+    c_b: Vec2,
+    c_c: Vec2,
+    a: f64,
+    r_in: f64,
+    rad: f64,
+) -> Option<CellCandidate> {
+    let r_tri = a / 3_f64.sqrt();
+    let r_in_tri = r_in - r_tri;
+    let h_sq = r_in * r_in - 0.25 * a * a;
+    if r_in_tri <= 0.05 || h_sq <= 0. {
+        return None;
+    }
+    let mid = [
+        (c_a[0] + c_b[0] + c_c[0]) / 3.,
+        (c_a[1] + c_b[1] + c_c[1]) / 3.,
+    ];
+    let d_v = h_sq.sqrt() - 0.5 * r_tri;
+    if d_v <= 0.05 {
+        return None;
+    }
+    let scale = d_v / r_tri;
+    let lerp = |p: Vec2| [mid[0] + (p[0] - mid[0]) * scale, mid[1] + (p[1] - mid[1]) * scale];
+    let v_a = lerp(c_a);
+    let v_b = lerp(c_b);
+    let v_c = lerp(c_c);
+    let sweep = ccw_sweep(angle_from(c_c, v_a), angle_from(c_c, v_b));
+    if sweep <= 1e-4 || sweep >= PI / 3. {
+        return None;
+    }
+    let segs = [
+        (v_a, c_c, r_in, sweep),
+        (v_b, c_a, r_in, sweep),
+        (v_c, c_b, r_in, sweep),
+    ];
+    let (arc_outline, vertices) = sample_arc_segments(&segs, rad);
+    let center = rot2(mid, rad);
+    Some(CellCandidate {
+        kind: CellKind::FreePoly,
+        center,
+        diameter: 2. * r_in_tri,
+        outer_radius: radius_sq(&vertices, center).sqrt(),
+        vertices,
+        arc_outline,
+        ..Default::default()
+    })
+}
+
+/// Triangular-lattice woven overlapping circles (spacing `a`, `R = 0.72a`):
+/// 1 central 3-arm concave star and 2 curved Reuleaux triangles per unit cell,
+/// with exact constant radial rib width `web` across every shared rib.
+fn interlocking_cells(a: f64, web: f64, angle_deg: f64) -> Vec<CellCandidate> {
+    let r_in = a * INTERLOCKING_R - 0.5 * web;
+    let r_out = a * INTERLOCKING_R + 0.5 * web;
+    let nbr: [Vec2; 6] = core::array::from_fn(|k| {
+        let (s, c) = (k as f64 * (PI / 3.)).sin_cos();
+        [a * c, a * s]
+    });
+    let rad = radians(angle_deg);
+    let mut out = Vec::with_capacity(3);
+    if let Some(star) = make_interlocking_star(a, r_in, r_out, &nbr, rad) {
+        out.push(star);
+    }
+    let origin = [0., 0.];
+    for (c_b, c_c) in [(nbr[0], nbr[1]), (nbr[5], nbr[0])] {
+        if let Some(tri) = make_interlocking_triangle(origin, c_b, c_c, a, r_in, rad) {
+            out.push(tri);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,6 +585,58 @@ mod tests {
             ((sp_r - dia_r2) - web).abs() < 1e-9,
             "spindle-diamond rib {} vs {web}",
             sp_r - dia_r2
+        );
+    }
+
+    #[test]
+    fn interlocking_shippo_unit_cell_has_exact_arcs_constant_web_and_exact_partition() {
+        let size = 6.0;
+        let web = 1.5;
+        let a = radius(size, web, ShippoStyle::Interlocking);
+        let unit = cells(a, web, ShippoStyle::Interlocking, 0.);
+        assert_eq!(unit.len(), 3);
+
+        let star = &unit[0];
+        let tri_up = &unit[1];
+        let tri_dn = &unit[2];
+
+        assert_eq!(star.arc_outline.len(), 6);
+        assert_eq!(tri_up.arc_outline.len(), 3);
+        assert_eq!(tri_dn.arc_outline.len(), 3);
+        for c in &unit {
+            assert!(poly_area2(&c.vertices) > 0.);
+            assert!(cell_area(c) > 0.);
+        }
+
+        // Exact concentric radial rib `web` between star concave arc and triangle around N0=(a, 0).
+        let n0 = [a, 0.];
+        let r_star_concave = len2(sub2(star.arc_outline[0].0, n0));
+        let r_tri_edge = len2(sub2(tri_up.arc_outline[2].0, n0));
+        assert!(
+            ((r_star_concave - r_tri_edge) - web).abs() < 1e-9,
+            "star-tri R rib {} vs {web}",
+            r_star_concave - r_tri_edge
+        );
+
+        // Exact concentric radial rib `web` between star convex cap and neighboring star concave arc.
+        let r_star_cap = len2(star.arc_outline[1].0);
+        assert!(
+            ((r_star_concave - r_star_cap) - web).abs() < 1e-9,
+            "star-star R rib {} vs {web}",
+            r_star_concave - r_star_cap
+        );
+
+        // Zero-web limit partitions 100% of the triangular unit cell area a^2 * sqrt(3) / 2.
+        let zero = cells(a, 0., ShippoStyle::Interlocking, 0.);
+        assert_eq!(zero.len(), 3);
+        let sum_area: f64 = zero.iter().map(cell_area).sum();
+        let unit_area = a * a * 3_f64.sqrt() * 0.5;
+        assert!(
+            ((sum_area / unit_area) - 1.).abs() < 5e-3,
+            "zero-web partition ratio {} ({} vs {})",
+            sum_area / unit_area,
+            sum_area,
+            unit_area
         );
     }
 }

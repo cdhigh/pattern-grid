@@ -232,11 +232,12 @@
     "shippo_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic checkerboard overlapping circles (stars & petals) or Double full-grid circles (diamonds, shields & spindles).",
+      "description": "Classic checkerboard overlapping circles (stars & petals), Double full-grid circles (diamonds, shields & spindles), or Interlocking woven triangular-lattice circles (3-arm stars & curved triangles).",
       "default": "classic",
       "oneOf": [
         { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/shippo.png" },
-        { "const": "double", "title": "Double", "x-solidcraft-swatch": "icons/shippo_double.png" }
+        { "const": "double", "title": "Double", "x-solidcraft-swatch": "icons/shippo_double.png" },
+        { "const": "interlocking", "title": "Interlocking", "x-solidcraft-swatch": "icons/shippo_interlocking.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "shippo" }
     },
@@ -254,28 +255,83 @@
     "diamond_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic diamond grid, Interlaced double-bar lattice with diagonal crosses, or Plaid multi-bar diamond grid.",
+      "description": "Classic diamond grid, Interlaced double-bar lattice with diagonal crosses, Plaid multi-bar diamond grid, Pinwheel mirrored diagonal fretwork, Chevron alternating L-framed diamond lattice, or Bracketed diamond lattice framed by four corner chevrons.",
       "default": "classic",
       "oneOf": [
         { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/diamond.png" },
         { "const": "interlaced", "title": "Interlaced", "x-solidcraft-swatch": "icons/diamond_interlaced.png" },
-        { "const": "plaid", "title": "Plaid", "x-solidcraft-swatch": "icons/diamond_plaid.png" }
+        { "const": "plaid", "title": "Plaid", "x-solidcraft-swatch": "icons/diamond_plaid.png" },
+        { "const": "pinwheel", "title": "Pinwheel", "x-solidcraft-swatch": "icons/diamond_pinwheel.png" },
+        { "const": "chevron", "title": "Chevron", "x-solidcraft-swatch": "icons/diamond_chevron.png" },
+        { "const": "bracketed", "title": "Bracketed", "x-solidcraft-swatch": "icons/diamond_bracketed.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "diamond" }
     },
     "diamond_ratio": {
       "type": "number",
       "title": "Small ratio",
-      "description": "Balance between small diamonds / cross arms and bowtie waist width (0.5 = uniform Series 11 grid).",
+      "description": "Balance between small diamonds / bracket arms and center / bowtie opening width (0.5 = balanced default).",
       "default": 0.5,
       "minimum": 0.15,
       "maximum": 0.85,
       "x-solidcraft-visible-when": {
         "all": [
           { "field": "shape", "eq": "diamond" },
-          { "field": "diamond_style", "eq": "interlaced" }
+          { "field": "diamond_style", "in": ["interlaced", "chevron", "bracketed"] }
         ]
       }
+    },
+    "triangle_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic isogrid equilateral triangles, Pinwheel 6-fold rotational chiral trapezoid pinwheel, Hex Split mirrored 60°/120° split-hexagon trapezoids, or Aperture three-blade shutter swirl around a central triangle.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/triangle.png" },
+        { "const": "pinwheel", "title": "Pinwheel", "x-solidcraft-swatch": "icons/triangle_pinwheel.png" },
+        { "const": "hex_split", "title": "Hex Split", "x-solidcraft-swatch": "icons/triangle_hex_split.png" },
+        { "const": "aperture", "title": "Aperture", "x-solidcraft-swatch": "icons/triangle_aperture.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "triangle" }
+    },
+    "triangle_ratio": {
+      "type": "number",
+      "title": "Center ratio",
+      "description": "Balance between center triangle size and surrounding shutter blade width (0.5 = balanced aperture).",
+      "default": 0.5,
+      "minimum": 0.15,
+      "maximum": 0.85,
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "triangle" },
+          { "field": "triangle_style", "eq": "aperture" }
+        ]
+      }
+    },
+    "voronoi_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic jittered-grid Voronoi, CVT (Lloyd-relaxed equal-area organic foam), Manhattan (L1 metric with 0°/45°/90° stepped walls; set Grid angle to 45° for Chebyshev L∞), or Weighted (multi-scale Power/Laguerre Voronoi combining large hero cells and small interstitial cells).",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/voronoi.png" },
+        { "const": "cvt", "title": "CVT (Relaxed)", "x-solidcraft-swatch": "icons/voronoi_cvt.png" },
+        { "const": "manhattan", "title": "Manhattan (L1)", "x-solidcraft-swatch": "icons/voronoi_manhattan.png" },
+        { "const": "weighted", "title": "Weighted (Power)", "x-solidcraft-swatch": "icons/voronoi_weighted.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "voronoi" }
+    },
+    "concentric_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic outward circular rings, Spider Web with inward-curving scalloped arcs, or Wormhole 3D perspective gravity-well funnel with uniform Web ribs and 4-arc smooth openings.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/concentric.png" },
+        { "const": "spider_web", "title": "Spider Web", "x-solidcraft-swatch": "icons/concentric_spider_web.png" },
+        { "const": "wormhole", "title": "Wormhole", "x-solidcraft-swatch": "icons/concentric_wormhole.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
     },
     "stripes": {
       "type": "integer",
@@ -358,6 +414,28 @@
       "default": 8,
       "minimum": 1,
       "maximum": 32,
+      "x-solidcraft-defaults": [
+        {
+          "when": {
+            "all": [
+              { "field": "shape", "eq": "concentric" },
+              { "field": "concentric_style", "eq": "wormhole" }
+            ]
+          },
+          "value": 20
+        },
+        {
+          "when": {
+            "not": {
+              "all": [
+                { "field": "shape", "eq": "concentric" },
+                { "field": "concentric_style", "eq": "wormhole" }
+              ]
+            }
+          },
+          "value": 8
+        }
+      ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
     },
     "ring_spacing": {
@@ -634,7 +712,12 @@
               { "not": { "field": "dot_grid", "eq": "gradient" } }
             ]
           },
-          { "field": "shape", "eq": "triangle" },
+          {
+            "all": [
+              { "field": "shape", "eq": "triangle" },
+              { "not": { "field": "triangle_style", "in": ["pinwheel", "hex_split", "aperture"] } }
+            ]
+          },
           {
             "all": [
               { "field": "shape", "eq": "square" },
@@ -644,7 +727,7 @@
           {
             "all": [
               { "field": "shape", "eq": "diamond" },
-              { "not": { "field": "diamond_style", "in": ["interlaced", "plaid"] } }
+              { "not": { "field": "diamond_style", "in": ["interlaced", "plaid", "pinwheel", "chevron", "bracketed"] } }
             ]
           },
           {
@@ -732,25 +815,35 @@
       "maximum": 360,
       "unit": "deg",
       "x-solidcraft-visible-when": {
-        "field": "shape",
-        "in": [
-          "polygon",
-          "square",
-          "diamond",
-          "triangle",
-          "circle",
-          "concentric",
-          "slot",
-          "stripe",
-          "quatrefoil",
-          "seigaiha",
-          "shippo",
-          "kumiko",
-          "kagome",
-          "isometric_cube",
-          "y_chevron",
-          "ice_ray",
-          "leaf_vein"
+        "any": [
+          {
+            "field": "shape",
+            "in": [
+              "polygon",
+              "square",
+              "diamond",
+              "triangle",
+              "circle",
+              "concentric",
+              "slot",
+              "stripe",
+              "quatrefoil",
+              "seigaiha",
+              "shippo",
+              "kumiko",
+              "kagome",
+              "isometric_cube",
+              "y_chevron",
+              "ice_ray",
+              "leaf_vein"
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "voronoi" },
+              { "field": "voronoi_style", "eq": "manhattan" }
+            ]
+          }
         ]
       }
     },
@@ -841,6 +934,10 @@
             "ice_style": { "$ref": "#/$defs/ice_style" },
             "diamond_style": { "$ref": "#/$defs/diamond_style" },
             "diamond_ratio": { "$ref": "#/$defs/diamond_ratio" },
+            "triangle_style": { "$ref": "#/$defs/triangle_style" },
+            "triangle_ratio": { "$ref": "#/$defs/triangle_ratio" },
+            "voronoi_style": { "$ref": "#/$defs/voronoi_style" },
+            "concentric_style": { "$ref": "#/$defs/concentric_style" },
             "stripes": { "$ref": "#/$defs/stripes" },
             "seed": { "$ref": "#/$defs/seed" },
             "irregularity": { "$ref": "#/$defs/irregularity" },
@@ -919,6 +1016,10 @@
             "ice_style": { "$ref": "#/$defs/ice_style" },
             "diamond_style": { "$ref": "#/$defs/diamond_style" },
             "diamond_ratio": { "$ref": "#/$defs/diamond_ratio" },
+            "triangle_style": { "$ref": "#/$defs/triangle_style" },
+            "triangle_ratio": { "$ref": "#/$defs/triangle_ratio" },
+            "voronoi_style": { "$ref": "#/$defs/voronoi_style" },
+            "concentric_style": { "$ref": "#/$defs/concentric_style" },
             "stripes": { "$ref": "#/$defs/stripes" },
             "seed": { "$ref": "#/$defs/seed" },
             "irregularity": { "$ref": "#/$defs/irregularity" },

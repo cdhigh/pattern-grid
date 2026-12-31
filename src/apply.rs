@@ -1,7 +1,7 @@
 use crate::{
     cells::{CellCandidate, CellKind, cell_area},
     host::*,
-    math::round_num,
+    math::{add3, round_num, scale3},
     params::{DepthExtent, Params, PatternMode},
     sketch,
     store::{self, PatternOp},
@@ -42,14 +42,44 @@ fn feature(
     args: Value,
 ) -> Result<Option<String>> {
     let f: Feature = host.run(cmd, &args)?;
-    if let Some(reason) = f.error.filter(|s| !s.is_empty()) {
-        return Err(failure(cmd, reason));
-    }
     if let Some(id) = f.feature {
         ids.push(id)
     }
+    if let Some(reason) = f.error.filter(|s| !s.is_empty()) {
+        return Err(failure(cmd, reason));
+    }
     created_bodies.extend(f.created_bodies);
     Ok(f.name)
+}
+
+fn is_boolean_failure(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::CommandFailed(f)
+            if f.command == "solid.extrude"
+                && (f.reason.contains("SMLib boolean")
+                    || f.reason.contains("SmApiBoolean")
+                    || f.reason.contains("manifold_boolean")
+                    || f.reason.contains("certified_vertex_gaps")
+                    || f.reason.contains("stage_failed"))
+    )
+}
+
+fn cleanup_failed_features(host: &mut Host, failed: &[u64]) {
+    if failed.is_empty() || host.calls + 1 >= CALL_CAP {
+        return;
+    }
+    let _ = host.send("timeline.delete", &json!({ "features": failed }));
+}
+
+fn nudge_plane(plane: Plane, du: f64, dv: f64) -> Plane {
+    Plane {
+        origin: add3(
+            add3(plane.origin, scale3(plane.x_dir, du)),
+            scale3(plane.y_dir, dv),
+        ),
+        ..plane
+    }
 }
 
 fn validate_surface_options(p: &Params, faces: &[Prepared]) -> Result<()> {
@@ -134,6 +164,7 @@ fn apply_feature(
     ids: &mut Vec<u64>,
     created_bodies: &mut Vec<String>,
     op: Option<&RingOp>,
+    depth_nudge: f64,
 ) -> Result<usize> {
     let plan = &face.plan;
     let has_taper = p.taper_deg.abs() > 1e-9;
@@ -259,7 +290,7 @@ fn apply_feature(
         args["to_offset"] = json!(round_num(p.depth));
         args["extend_to_face"] = json!(true);
     } else if let Some(dist) = distance {
-        args["distance"] = json!(round_num(dist));
+        args["distance"] = json!(round_num(dist + depth_nudge));
     }
     if let Some(off) = offset {
         args["start_offset"] = json!(round_num(off));
@@ -287,6 +318,169 @@ fn apply_feature(
         return Ok(pat.count);
     }
     Ok(1)
+}
+
+struct BatchResult {
+    drawn: usize,
+    area: f64,
+    skipped: usize,
+    stopped: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_emit_batch(
+    host: &mut Host,
+    p: &Params,
+    data: &Prepared,
+    op_ref: Option<&RingOp>,
+    plane: Plane,
+    cells: &[CellCandidate],
+    prefix: &[CellCandidate],
+    depth_nudge: f64,
+    sketches: &mut Vec<u64>,
+    ids: &mut Vec<u64>,
+    created_bodies: &mut Vec<String>,
+) -> Result<Option<(usize, f64)>> {
+    let mut draw_items = Vec::with_capacity(prefix.len() + cells.len());
+    draw_items.extend_from_slice(prefix);
+    draw_items.extend_from_slice(cells);
+    let chunks = sketch::plan(draw_items);
+    if chunks.is_empty() {
+        return Ok(Some((0, 0.0)));
+    }
+    let job_fixed = 2 + usize::from(op_ref.is_some_and(|o| o.circular_pattern.is_some()));
+    if host.calls + chunks.len() + job_fixed > CALL_CAP {
+        return Ok(None);
+    }
+    let id_mark = ids.len();
+    let sk_mark = sketches.len();
+    let body_mark = created_bodies.len();
+    let (sketch, drawn) = sketch::emit(host, chunks, plane)?;
+    host.send("sketch.finish", &json!({}))?;
+    if drawn == 0 {
+        cleanup_failed_features(host, &[sketch]);
+        return Err(invalid(
+            "faces",
+            format!("Could not draw any cells on face \"{}\".", data.face),
+        ));
+    }
+    sketches.push(sketch);
+    ids.push(sketch);
+    match apply_feature(
+        host,
+        p,
+        data,
+        sketch,
+        ids,
+        created_bodies,
+        op_ref,
+        depth_nudge,
+    ) {
+        Ok(repeat) => {
+            let area: f64 = cells.iter().map(cell_area).sum();
+            Ok(Some((cells.len().min(drawn) * repeat, area * repeat as f64)))
+        }
+        Err(err) => {
+            sketches.truncate(sk_mark);
+            created_bodies.truncate(body_mark);
+            let failed: Vec<u64> = ids.drain(id_mark..).collect();
+            if is_boolean_failure(&err) {
+                cleanup_failed_features(host, &failed);
+            }
+            Err(err)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn split_boolean_batch(
+    host: &mut Host,
+    p: &Params,
+    data: &Prepared,
+    op_ref: Option<&RingOp>,
+    plane: Plane,
+    cells: &[CellCandidate],
+    depth_nudge: f64,
+    sketches: &mut Vec<u64>,
+    ids: &mut Vec<u64>,
+    created_bodies: &mut Vec<String>,
+) -> Result<BatchResult> {
+    if cells.is_empty() {
+        return Ok(BatchResult {
+            drawn: 0,
+            area: 0.0,
+            skipped: 0,
+            stopped: false,
+        });
+    }
+    match try_emit_batch(
+        host,
+        p,
+        data,
+        op_ref,
+        plane,
+        cells,
+        &[],
+        depth_nudge,
+        sketches,
+        ids,
+        created_bodies,
+    ) {
+        Ok(Some((drawn, area))) => Ok(BatchResult {
+            drawn,
+            area,
+            skipped: 0,
+            stopped: false,
+        }),
+        Ok(None) => Ok(BatchResult {
+            drawn: 0,
+            area: 0.0,
+            skipped: cells.len(),
+            stopped: true,
+        }),
+        Err(err) if is_boolean_failure(&err) => {
+            if cells.len() <= 1 || host.calls + 12 >= CALL_CAP {
+                return Ok(BatchResult {
+                    drawn: 0,
+                    area: 0.0,
+                    skipped: cells.len(),
+                    stopped: false,
+                });
+            }
+            let mid = cells.len() / 2;
+            let left = split_boolean_batch(
+                host,
+                p,
+                data,
+                op_ref,
+                plane,
+                &cells[..mid],
+                depth_nudge,
+                sketches,
+                ids,
+                created_bodies,
+            )?;
+            let right = split_boolean_batch(
+                host,
+                p,
+                data,
+                op_ref,
+                plane,
+                &cells[mid..],
+                depth_nudge,
+                sketches,
+                ids,
+                created_bodies,
+            )?;
+            Ok(BatchResult {
+                drawn: left.drawn + right.drawn,
+                area: left.area + right.area,
+                skipped: left.skipped + right.skipped,
+                stopped: left.stopped || right.stopped,
+            })
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
@@ -326,20 +520,15 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
         let mut face_cell_area = 0.0;
         let mut done = 0;
         for mut op in ops {
-            let cell_count = op.cells.len();
-            let op_area: f64 = op.cells.iter().map(cell_area).sum();
-            let mut draw_items = Vec::with_capacity(
-                op.cells.len()
-                    + if multi {
-                        0
-                    } else {
-                        data.plan.frame_loops.len()
-                    },
-            );
+            let cells = std::mem::take(&mut op.cells);
+            if cells.is_empty() {
+                continue;
+            }
+            let mut prefix = Vec::new();
             if !multi && p.invert {
                 for loop_pts in &data.plan.frame_loops {
                     if loop_pts.len() >= 3 {
-                        draw_items.push(CellCandidate {
+                        prefix.push(CellCandidate {
                             kind: CellKind::FreePoly,
                             vertices: loop_pts.clone(),
                             ..Default::default()
@@ -347,39 +536,128 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
                     }
                 }
             }
-            draw_items.extend(std::mem::take(&mut op.cells));
-            let chunks = sketch::plan(draw_items);
-            if chunks.is_empty() {
-                continue;
-            }
-            let job_fixed = 2 + usize::from(op.circular_pattern.is_some());
-            if host.calls + chunks.len() + job_fixed > CALL_CAP {
-                stopped = true;
-                host.warn("Stopped drawing to stay within SolidCraft's host call limit.");
-                break;
-            }
-            let (sketch, drawn) = sketch::emit(host, chunks, op.plane)?;
-            host.send("sketch.finish", &json!({}))?;
-            if drawn == 0 {
-                return Err(invalid(
-                    "faces",
-                    format!("Could not draw any cells on face \"{}\".", data.face),
-                ));
-            }
-            sketches.push(sketch);
-            ids.push(sketch);
-            let repeat = apply_feature(
+            let op_ref = multi.then_some(&op);
+            let is_extrude = multi || p.straight || data.plan.kind == Kind::Plane;
+            let can_recover = is_extrude
+                && !p.invert
+                && p.mode != PatternMode::NewBody
+                && op_ref.is_none_or(|o| o.circular_pattern.is_none());
+            match try_emit_batch(
                 host,
                 p,
                 &data,
-                sketch,
+                op_ref,
+                op.plane,
+                &cells,
+                &prefix,
+                0.0,
+                &mut sketches,
                 &mut ids,
                 &mut created_bodies,
-                multi.then_some(&op),
-            )?;
-            count += cell_count.min(drawn) * repeat;
-            face_cell_area += op_area * repeat as f64;
-            done += 1;
+            ) {
+                Ok(Some((drawn, area))) => {
+                    if drawn > 0 {
+                        count += drawn;
+                        face_cell_area += area;
+                        done += 1;
+                    }
+                }
+                Ok(None) => {
+                    stopped = true;
+                    host.warn("Stopped drawing to stay within SolidCraft's host call limit.");
+                    break;
+                }
+                Err(first_err) if can_recover && is_boolean_failure(&first_err) => {
+                    // Adjacent faces meeting at acute edges can produce 1e-5 mm coplanar
+                    // walls or grazing vertices in SMLib booleans. Retry once with an
+                    // imperceptible 23 um plane shift + 13 um depth nudge, then fall back
+                    // to binary splitting if individual cells still collide.
+                    let nudged_plane = nudge_plane(op.plane, 0.023, 0.017);
+                    let depth_nudge = if !p.raised && p.extent == DepthExtent::Distance {
+                        0.013
+                    } else {
+                        0.0
+                    };
+                    let recovered = match try_emit_batch(
+                        host,
+                        p,
+                        &data,
+                        op_ref,
+                        nudged_plane,
+                        &cells,
+                        &[],
+                        depth_nudge,
+                        &mut sketches,
+                        &mut ids,
+                        &mut created_bodies,
+                    ) {
+                        Ok(Some((drawn, area))) => BatchResult {
+                            drawn,
+                            area,
+                            skipped: 0,
+                            stopped: false,
+                        },
+                        Ok(None) => {
+                            stopped = true;
+                            host.warn(
+                                "Stopped drawing to stay within SolidCraft's host call limit.",
+                            );
+                            break;
+                        }
+                        Err(e2) if is_boolean_failure(&e2) && cells.len() > 1 => {
+                            let mid = cells.len() / 2;
+                            let left = split_boolean_batch(
+                                host,
+                                p,
+                                &data,
+                                op_ref,
+                                nudged_plane,
+                                &cells[..mid],
+                                depth_nudge,
+                                &mut sketches,
+                                &mut ids,
+                                &mut created_bodies,
+                            )?;
+                            let right = split_boolean_batch(
+                                host,
+                                p,
+                                &data,
+                                op_ref,
+                                nudged_plane,
+                                &cells[mid..],
+                                depth_nudge,
+                                &mut sketches,
+                                &mut ids,
+                                &mut created_bodies,
+                            )?;
+                            BatchResult {
+                                drawn: left.drawn + right.drawn,
+                                area: left.area + right.area,
+                                skipped: left.skipped + right.skipped,
+                                stopped: left.stopped || right.stopped,
+                            }
+                        }
+                        Err(_) => return Err(first_err),
+                    };
+                    if recovered.drawn == 0 {
+                        return Err(first_err);
+                    }
+                    if recovered.skipped > 0 {
+                        host.warn(&format!(
+                            "Skipped {} cell(s) on \"{}\" where adjacent cuts collided in the boolean kernel.",
+                            recovered.skipped, data.face
+                        ));
+                    }
+                    count += recovered.drawn;
+                    face_cell_area += recovered.area;
+                    done += 1;
+                    if recovered.stopped {
+                        stopped = true;
+                        break;
+                    }
+                }
+                Err(err) => return Err(err),
+            }
         }
         all_feature_ids.extend(ids);
         if done > 0 {
@@ -486,10 +764,15 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
     })
 }
 
+const PREVIEW_MAX_BANDS: usize = 5;
+
 fn handle_apply(host: &mut Host, raw: &str) -> Result<String> {
-    let p = Params::parse(raw)?;
+    let mut p = Params::parse(raw)?;
     host.check()?;
     let preview = store::is_preview(host)?;
+    if preview {
+        p.max_bands = p.max_bands.min(PREVIEW_MAX_BANDS);
+    }
     let built = generate_pattern(host, &p)?;
     let mut op_id = None;
     if !preview && host.calls + 2 < 255 {
@@ -566,7 +849,10 @@ fn handle_update(host: &mut Host, raw: &str) -> Result<String> {
         .position(|op| op.id == id)
         .ok_or_else(|| invalid("_op_id", format!("Pattern \"{id}\" was not found.")))?;
     v["faces"] = store::resolve_update_faces(&v, &st.ops[pos])?;
-    let p = Params::parse_value(v)?;
+    let mut p = Params::parse_value(v)?;
+    if preview {
+        p.max_bands = p.max_bands.min(PREVIEW_MAX_BANDS);
+    }
     let restore = store::prepare_inplace_replace(host, &st.ops[pos])?;
     let built = generate_pattern(host, &p)?;
     store::restore_marker(host, restore, built.feature_ids.len())?;

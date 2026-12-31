@@ -12,6 +12,7 @@ struct Model {
     coaxial: bool,
     cancel: bool,
     fail: bool,
+    fail_boolean_extrudes: usize,
     preview: bool,
     face_area_override: Option<f64>,
     sketches: BTreeMap<u64, Value>,
@@ -248,6 +249,22 @@ impl Runtime for Model {
                 json!({"sketch":id,"created_sketch":created})
             }
             "solid.emboss" | "solid.extrude" if self.fail => json!({"error":"invalid solid"}),
+            "solid.extrude" if self.fail_boolean_extrudes > 0 => {
+                self.fail_boolean_extrudes -= 1;
+                let id = self.commands.len() as u64;
+                let pos = self.marker.unwrap_or(self.timeline.len());
+                self.timeline.insert(
+                    pos,
+                    json!({"id": id, "name": format!("F{id}"), "type": cmd, "error": "SMLib boolean"}),
+                );
+                if let Some(m) = self.marker.as_mut() {
+                    *m += 1;
+                }
+                json!({
+                    "feature": id,
+                    "error": "SMLib boolean: operation: solidcore: SmApiBoolean: boolean::merge::p4::manifold_boolean: the intersection loop is left open across the cut"
+                })
+            }
             "solid.emboss" | "solid.extrude" => {
                 let id = self.commands.len() as u64;
                 let pos = self.marker.unwrap_or(self.timeline.len());
@@ -432,6 +449,8 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         "shippo_style",
         "ice_style",
         "diamond_style",
+        "voronoi_style",
+        "concentric_style",
     ] {
         for item in defs[field]["oneOf"].as_array().unwrap() {
             let rel = item["x-solidcraft-swatch"]
@@ -506,6 +525,19 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     assert_eq!(
         shippo_double.to_form_map().get("shippo_style"),
         Some(&json!("double"))
+    );
+    let shippo_interlocking = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"shippo","shippo_style":"interlocking"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        shippo_interlocking.grid.shippo_style,
+        crate::cells::ShippoStyle::Interlocking
+    );
+    assert_eq!(
+        shippo_interlocking.to_form_map().get("shippo_style"),
+        Some(&json!("interlocking"))
     );
     let q_classic = crate::params::Params::parse(
         &json!({"faces":[{"body":"A","index":1}],"shape":"quatrefoil"}).to_string(),
@@ -582,14 +614,14 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         )
         .is_err()
     );
-    for style in ["classic", "interlaced", "plaid"] {
+    for style in ["classic", "interlaced", "plaid", "pinwheel", "chevron", "bracketed"] {
         let dm = crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":style,"diamond_ratio":0.3})
                 .to_string(),
         )
         .unwrap();
         assert_eq!(dm.to_form_map().get("diamond_style"), Some(&json!(style)));
-        if style == "interlaced" {
+        if matches!(style, "interlaced" | "chevron" | "bracketed") {
             assert_eq!(dm.to_form_map().get("diamond_ratio"), Some(&json!(0.3)));
             assert!(!dm.to_form_map().contains_key("stripes"));
         } else if style == "plaid" {
@@ -609,7 +641,126 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     );
     assert!(
         crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"pinwheel","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"chevron","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"bracketed","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"interlaced","diamond_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"chevron","diamond_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"bracketed","diamond_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in ["classic", "pinwheel", "hex_split", "aperture"] {
+        let tr = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":style,"triangle_ratio":0.35})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(tr.to_form_map().get("triangle_style"), Some(&json!(style)));
+        if style == "aperture" {
+            assert_eq!(tr.to_form_map().get("triangle_ratio"), Some(&json!(0.35)));
+        } else {
+            assert!(!tr.to_form_map().contains_key("triangle_ratio"));
+        }
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":"aperture","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":"aperture","triangle_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":"unknown"})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in ["classic", "cvt", "manhattan", "weighted"] {
+        let vo = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"voronoi","voronoi_style":style,"irregularity":0.5,"angle":45.0})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(vo.to_form_map().get("voronoi_style"), Some(&json!(style)));
+        if style == "manhattan" {
+            assert_eq!(vo.to_form_map().get("angle"), Some(&json!(45.0)));
+        } else {
+            assert!(!vo.to_form_map().contains_key("angle"));
+        }
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"voronoi","voronoi_style":"unknown"})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in ["classic", "spider_web", "wormhole"] {
+        let cc = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"concentric","concentric_style":style})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            cc.to_form_map().get("concentric_style"),
+            Some(&json!(style))
+        );
+        if style == "wormhole" {
+            assert_eq!(cc.to_form_map().get("spokes"), Some(&json!(20)));
+        } else {
+            assert_eq!(cc.to_form_map().get("spokes"), Some(&json!(8)));
+        }
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"concentric","concentric_style":"spider_web","spokes":2})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"concentric","concentric_style":"wormhole","spokes":5})
                 .to_string(),
         )
         .is_err()
@@ -1077,6 +1228,51 @@ fn reports_cancellation_and_kernel_failures() {
     assert!(
         matches!(execute(&mut model,"apply",raw),Err(Error::CommandFailed(e)) if e.command=="solid.extrude")
     );
+}
+
+#[test]
+fn recovers_from_smlib_boolean_failure_via_micro_nudge_and_binary_split() {
+    // 1. Single boolean failure recovers via 23 um plane micro-nudge + 13 um depth nudge
+    //    and deletes the failed sketch + failed extrude feature from the timeline.
+    let mut m1 = Model {
+        fail_boolean_extrudes: 1,
+        ..Default::default()
+    };
+    let out1 = apply(
+        &mut m1,
+        json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":"aperture","depth":2.5}),
+    );
+    assert_eq!(out1["ok"], true);
+    assert!(out1["total_cells"].as_u64().unwrap() > 0);
+    assert_eq!(m1.count("solid.extrude"), 2);
+    assert_eq!(m1.count("timeline.delete"), 1);
+    assert!(
+        m1.timeline.iter().all(|f| f.get("error").is_none()),
+        "failed extrude must be deleted from timeline"
+    );
+    let extrudes: Vec<&Value> = m1
+        .commands
+        .iter()
+        .filter_map(|(c, v)| (c == "solid.extrude").then_some(v))
+        .collect();
+    let d0 = extrudes[0]["distance"].as_f64().unwrap();
+    let d1 = extrudes[1]["distance"].as_f64().unwrap();
+    assert!((d1 - d0 - 0.013).abs() < 1e-4, "d0={d0} d1={d1}");
+
+    // 2. Two consecutive full-batch boolean failures trigger binary split recovery.
+    let mut m2 = Model {
+        fail_boolean_extrudes: 2,
+        ..Default::default()
+    };
+    let out2 = apply(
+        &mut m2,
+        json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":"aperture","depth":2.5}),
+    );
+    assert_eq!(out2["ok"], true);
+    assert_eq!(out2["total_cells"], out1["total_cells"]);
+    assert_eq!(m2.count("solid.extrude"), 4);
+    assert_eq!(m2.count("timeline.delete"), 2);
+    assert!(m2.timeline.iter().all(|f| f.get("error").is_none()));
 }
 
 #[test]

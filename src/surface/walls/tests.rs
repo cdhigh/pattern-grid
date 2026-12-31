@@ -174,3 +174,343 @@ fn sweep_matches_original_and_reuses_slice() {
         assert!(ctx.calls - start <= if raised { 3 } else { 12 });
     }
 }
+
+#[test]
+fn thin_twisted_saddle_recovers_all_cells_and_tilts_patches_to_local_normals() {
+    // 150 x 60 mm thin twisted hyperbolic paraboloid (z = 6.24 * (x/75) * (y/30)),
+    // 2.0 mm thick along Z, matching Body7's relief and steep twist (~25-35 deg).
+    let mut mock = Mock(|[x, y, z]| {
+        let within = x.abs() <= 75. && y.abs() <= 30.;
+        let h = 6.24 * (x / 75.) * (y / 30.);
+        if within && (z - h).abs() < 1e-6 {
+            let nx = -6.24 * (y / 30.) / 75.;
+            let ny = -6.24 * (x / 75.) / 30.;
+            let n = norm3([nx, ny, 1.]).unwrap();
+            json!({"class":"on","normal":n})
+        } else {
+            json!({"class": if within && z <= h && z >= h - 2.0 { "inside" } else { "outside" }})
+        }
+    });
+    let face = ModelFace {
+        name: "Twisted".into(),
+        area: 9000.,
+        point: [0., 0., 0.],
+        centroid: [0., 0., -1.],
+        surface_type: "spline".into(),
+        ..Default::default()
+    };
+    let corners = [
+        [-75., -30., 6.24],
+        [75., -30., -6.24],
+        [75., 30., 6.24],
+        [-75., 30., -6.24],
+    ];
+    let edges: Vec<_> = (0..4)
+        .map(|i| {
+            let start = corners[i];
+            let end = corners[(i + 1) % 4];
+            ModelEdge {
+                index: i,
+                start,
+                end,
+                mid: scale3(add3(start, end), 0.5),
+                length: dist3(start, end),
+                name: "Twisted|side".into(),
+            }
+        })
+        .collect();
+    let input = FaceInput {
+        body: "Part",
+        face: &face,
+        pick_point: face.point,
+        edges: &edges,
+        all_faces: std::slice::from_ref(&face),
+        all_edges: &edges,
+        stitch: None,
+    };
+    let p = Params::parse(
+        r#"{"faces":[{"body":"Part"}],"shape":"triangle","triangle_style":"aperture","size":6,"web":1.5,"depth":1.5}"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&mut mock);
+    let mut ctx = Context {
+        host: &mut host,
+        slices: vec![],
+        refs: Default::default(),
+    };
+    let ops = general(&mut ctx, &input, &p).unwrap().ops.unwrap();
+    let total_cells: usize = ops.iter().map(|op| op.cells.len()).sum();
+    // All four quadrants of the thin twisted saddle must be populated (no missing blank patches).
+    assert!(
+        total_cells >= 260,
+        "expected dense coverage across thin twisted saddle, got only {total_cells} cells"
+    );
+    let mut quadrants = [0usize; 4];
+    for op in &ops {
+        let pl = op.plane;
+        for c in &op.cells {
+            let p3 = add3(
+                pl.origin,
+                add3(scale3(pl.x_dir, c.center[0]), scale3(pl.y_dir, c.center[1])),
+            );
+            let q = usize::from(p3[0] >= 0.) + 2 * usize::from(p3[1] >= 0.);
+            quadrants[q] += 1;
+        }
+    }
+    assert!(
+        quadrants.iter().all(|&n| n >= 50),
+        "expected balanced coverage in all 4 saddle quadrants, got {quadrants:?}"
+    );
+    // Must use full band budget (> 4) rather than collapsing to 4 bands when cells > 130.
+    assert!(
+        ops.len() >= 10,
+        "expected >= 10 conformal local-normal patches, got {}",
+        ops.len()
+    );
+    // Patches near steep corners must tilt away from global Z to conform to the local surface normal.
+    let max_tilt_deg = ops
+        .iter()
+        .map(|op| {
+            let n = cross3(op.plane.x_dir, op.plane.y_dir);
+            dot3(n, [0., 0., 1.]).clamp(-1., 1.).acos().to_degrees()
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_tilt_deg > 8.0,
+        "expected tilted local-normal patches (> 8 deg), got max {max_tilt_deg:.2} deg"
+    );
+    // Every patch's cut distance must stay tight around clearance + depth (no 6-7 mm over-cuts).
+    for op in &ops {
+        assert!(
+            op.cut_distance <= 4.2,
+            "expected conformal cut_distance <= 4.2 mm, got {:.3} mm",
+            op.cut_distance
+        );
+    }
+
+    // Lightweight preview cap (5 bands) must keep identical cell coverage while emitting <= 5 ops.
+    let mut preview_p = p;
+    preview_p.max_bands = 5;
+    let mut preview_host = Host::new(&mut mock);
+    let mut preview_ctx = Context {
+        host: &mut preview_host,
+        slices: vec![],
+        refs: Default::default(),
+    };
+    let preview_ops = general(&mut preview_ctx, &input, &preview_p)
+        .unwrap()
+        .ops
+        .unwrap();
+    assert!(
+        preview_ops.len() <= 5,
+        "expected lightweight preview <= 5 bands, got {}",
+        preview_ops.len()
+    );
+    let preview_cells: usize = preview_ops.iter().map(|op| op.cells.len()).sum();
+    assert_eq!(
+        preview_cells, total_cells,
+        "lightweight preview must preserve full cell count"
+    );
+}
+
+#[test]
+fn thin_twisted_saddle_stripes_preserve_all_cells_and_conform_to_local_normals() {
+    // 150 x 60 mm thin twisted hyperbolic paraboloid (z = 6.24 * (x/75) * (y/30)),
+    // 2.0 mm thick, with adjacent end caps (including a 40-deg tilted cap like Body7's F51:end).
+    let mut mock = Mock(|[x, y, z]| {
+        let within = x.abs() <= 75. && y.abs() <= 30.;
+        let h = 6.24 * (x / 75.) * (y / 30.);
+        if within && (z - h).abs() < 1e-6 {
+            let nx = -6.24 * (y / 30.) / 75.;
+            let ny = -6.24 * (x / 75.) / 30.;
+            let n = norm3([nx, ny, 1.]).unwrap();
+            json!({"class":"on","normal":n})
+        } else {
+            json!({"class": if within && z <= h && z >= h - 2.0 { "inside" } else { "outside" }})
+        }
+    });
+    let face = ModelFace {
+        name: "Twisted".into(),
+        area: 9000.,
+        point: [0., 0., 0.],
+        centroid: [0., 0., -1.],
+        surface_type: "spline".into(),
+        ..Default::default()
+    };
+    let cap_end = ModelFace {
+        name: "CapEnd".into(),
+        area: 300.,
+        point: [-75., 0., -1.],
+        centroid: [-75., 0., -1.],
+        surface_type: "plane".into(),
+        plane_normal: Some([-1., 0., 0.]),
+        ..Default::default()
+    };
+    let corners = [
+        [-75., -30., 6.24],
+        [75., -30., -6.24],
+        [75., 30., 6.24],
+        [-75., 30., -6.24],
+    ];
+    let edge_names = [
+        "Twisted|side1",
+        "Twisted|side2",
+        "Twisted|side3",
+        "Twisted|CapEnd",
+    ];
+    let edges: Vec<_> = (0..4)
+        .map(|i| {
+            let start = corners[i];
+            let end = corners[(i + 1) % 4];
+            ModelEdge {
+                index: i,
+                start,
+                end,
+                mid: scale3(add3(start, end), 0.5),
+                length: dist3(start, end),
+                name: edge_names[i].into(),
+            }
+        })
+        .collect();
+    let all_faces = [face.clone(), cap_end];
+    let input = FaceInput {
+        body: "Part",
+        face: &face,
+        pick_point: face.point,
+        edges: &edges,
+        all_faces: &all_faces,
+        all_edges: &edges,
+        stitch: None,
+    };
+    for end_style in ["rounded", "square"] {
+        let p = Params::parse(&format!(
+            r#"{{"faces":[{{"body":"Part"}}],"shape":"stripe","end_style":"{end_style}","size":6,"web":1.5,"depth":1.5}}"#
+        ))
+        .unwrap();
+        let mut host = Host::new(&mut mock);
+        let mut ctx = Context {
+            host: &mut host,
+            slices: vec![],
+            refs: Default::default(),
+        };
+        let ops = general(&mut ctx, &input, &p).unwrap().ops.unwrap();
+        let total_cells: usize = ops.iter().map(|op| op.cells.len()).sum();
+        assert!(
+            total_cells >= 18,
+            "{end_style}: expected all ~19 stripes across 150mm twisted saddle, got only {total_cells}"
+        );
+        let (mut left, mut mid, mut right) = (0usize, 0usize, 0usize);
+        for op in &ops {
+            let pl = op.plane;
+            assert!(
+                op.cut_distance <= 4.5,
+                "{end_style}: expected tight conformal cut_distance <= 4.5 mm, got {:.3} mm",
+                op.cut_distance
+            );
+            for c in &op.cells {
+                let p3 = add3(
+                    pl.origin,
+                    add3(scale3(pl.x_dir, c.center[0]), scale3(pl.y_dir, c.center[1])),
+                );
+                if p3[0] < -40. {
+                    left += 1;
+                } else if p3[0] > 40. {
+                    right += 1;
+                } else {
+                    mid += 1;
+                }
+                if end_style == "rounded" {
+                    assert_eq!(c.kind, CellKind::Slot);
+                    let len = 2. * c.slot_half_len + c.diameter;
+                    assert!(
+                        len >= 52.0,
+                        "rounded stripe must preserve full projected span on tilted patch, got {len:.2}"
+                    );
+                }
+            }
+        }
+        assert!(
+            left >= 4 && mid >= 8 && right >= 4,
+            "{end_style}: expected full coverage across left/mid/right without blank gaps, got ({left}, {mid}, {right})"
+        );
+        let max_tilt_deg = ops
+            .iter()
+            .map(|op| {
+                let n = cross3(op.plane.x_dir, op.plane.y_dir);
+                dot3(n, [0., 0., 1.]).clamp(-1., 1.).acos().to_degrees()
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_tilt_deg > 8.0,
+            "{end_style}: expected tilted local-normal patches (> 8 deg), got {max_tilt_deg:.2} deg"
+        );
+
+        // Preview band cap must keep full stripe count too.
+        let mut preview_p = p;
+        preview_p.max_bands = 5;
+        let mut preview_host = Host::new(&mut mock);
+        let mut preview_ctx = Context {
+            host: &mut preview_host,
+            slices: vec![],
+            refs: Default::default(),
+        };
+        let preview_ops = general(&mut preview_ctx, &input, &preview_p)
+            .unwrap()
+            .ops
+            .unwrap();
+        let preview_cells: usize = preview_ops.iter().map(|op| op.cells.len()).sum();
+        assert_eq!(
+            preview_cells, total_cells,
+            "{end_style}: preview must preserve every stripe"
+        );
+    }
+
+    // Longitudinal stripes (angle = 90) on an arched twisted shell (sag ~ 2.3 mm, matching
+    // Body7's skewed loft) must keep every stripe without dropping the middle arched stripe
+    // and must still enter group_tilted so sloping stripes conform instead of over-cutting.
+    let mut arched_mock = Mock(|[x, y, z]| {
+        let within = x.abs() <= 75. && y.abs() <= 30.;
+        let u = x / 75.;
+        let v = y / 30.;
+        let h = 6.24 * u * v + 2.3 * (1. - u * u) * (1. - v * v);
+        if within && (z - h).abs() < 1e-6 {
+            let nx = -(6.24 * v - 4.6 * u * (1. - v * v)) / 75.;
+            let ny = -(6.24 * u - 4.6 * v * (1. - u * u)) / 30.;
+            let n = norm3([nx, ny, 1.]).unwrap();
+            json!({"class":"on","normal":n})
+        } else {
+            json!({"class": if within && z <= h && z >= h - 2.0 { "inside" } else { "outside" }})
+        }
+    });
+    for end_style in ["rounded", "square"] {
+        let p = Params::parse(&format!(
+            r#"{{"faces":[{{"body":"Part"}}],"shape":"stripe","end_style":"{end_style}","size":6,"web":1.5,"depth":2,"angle":90}}"#
+        ))
+        .unwrap();
+        let mut host = Host::new(&mut arched_mock);
+        let mut ctx = Context {
+            host: &mut host,
+            slices: vec![],
+            refs: Default::default(),
+        };
+        let ops = general(&mut ctx, &input, &p).unwrap().ops.unwrap();
+        let total_cells: usize = ops.iter().map(|op| op.cells.len()).sum();
+        let expected = if end_style == "rounded" { 7 } else { 9 };
+        assert_eq!(
+            total_cells, expected,
+            "{end_style} angle=90: expected all {expected} longitudinal stripes across 60mm width, got {total_cells}"
+        );
+        // Must tilt patches to follow each stripe's longitudinal slope (not flat Z extrude).
+        let max_tilt_deg = ops
+            .iter()
+            .map(|op| {
+                let n = cross3(op.plane.x_dir, op.plane.y_dir);
+                dot3(n, [0., 0., 1.]).clamp(-1., 1.).acos().to_degrees()
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_tilt_deg > 2.5,
+            "{end_style} angle=90: expected tilted patches (> 2.5 deg), got max {max_tilt_deg:.2} deg"
+        );
+    }
+}

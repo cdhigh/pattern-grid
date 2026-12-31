@@ -115,11 +115,11 @@ impl Frame {
         )
     }
     fn plane(&self, w: f64) -> Plane {
-        Plane {
-            origin: round3(add3(self.anchor, scale3(self.basis.z, w))),
-            x_dir: round3(self.basis.x),
-            y_dir: round3(self.basis.y),
-        }
+        Plane::rounded(
+            add3(self.anchor, scale3(self.basis.z, w)),
+            self.basis.x,
+            self.basis.y,
+        )
     }
     fn bounds(&self, points: &[Vec3]) -> (Domain2D, f64, f64) {
         let mut b = empty_box();
@@ -615,6 +615,10 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
             || params.grid.is_packed()
             || params.grid.is_interlaced_diamond()
             || params.grid.is_plaid_diamond()
+            || params.grid.is_pinwheel_diamond()
+            || params.grid.is_chevron_diamond()
+            || params.grid.is_bracketed_diamond()
+            || params.grid.is_styled_triangle()
             || params.grid.is_lattice_quatrefoil()
             || matches!(
                 params.grid.shape,
@@ -642,6 +646,8 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
     }
     let clip_margin = if params.invert && is_plane {
         params.margin.max(0.15)
+    } else if is_plane && !params.unwrap_bends {
+        params.margin.max(0.05)
     } else {
         params.margin
     };

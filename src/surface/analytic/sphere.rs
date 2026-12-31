@@ -204,10 +204,8 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
             || (spec.shape == CellShape::IceRay
                 && spec.ice_style == IceStyle::Classic
                 && !spec.is_striped_ice_ray())
-            || matches!(
-                spec.shape,
-                CellShape::Voronoi | CellShape::Kumiko | CellShape::Kagome
-            ))
+            || (spec.shape == CellShape::Voronoi && spec.voronoi_style == VoronoiStyle::Classic)
+            || matches!(spec.shape, CellShape::Kumiko | CellShape::Kagome))
     {
         plan.ops = Some(globe::layout(ctx, sphere, convex, p, &spec)?);
         return Ok(plan);

@@ -33,6 +33,10 @@ pub(super) fn procedural(s: &GridSpec) -> bool {
         || s.is_striped_square()
         || s.is_interlaced_diamond()
         || s.is_plaid_diamond()
+        || s.is_pinwheel_diamond()
+        || s.is_chevron_diamond()
+        || s.is_bracketed_diamond()
+        || s.is_styled_triangle()
         || s.is_lattice_quatrefoil()
         || s.has_circle_gaps()
         || matches!(
@@ -419,12 +423,28 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
         |pt| Some(surface(pt)),
         0.,
     )?;
+    let max_half_u = cells
+        .iter()
+        .map(|c| {
+            let pts = c.check_points();
+            if pts.is_empty() {
+                c.outer_radius
+            } else {
+                let (lo_u, hi_u) = bounds(pts.iter().map(|p| p[0]));
+                (c.center[0] - lo_u).max(hi_u - c.center[0])
+            }
+        })
+        .fold(0_f64, f64::max);
+    let mut max_emboss_depth = (r * 0.8 - 0.15).max(0.1);
+    if convex != p.raised && max_half_u > 0. {
+        max_emboss_depth = max_emboss_depth.min((r - max_half_u - 0.25).max(0.1));
+    }
     Ok(Plan {
         plane,
         kind: Kind::Cylinder,
         domain,
         wrap_width,
-        max_emboss_depth: Some((r * 0.8 - 0.15).max(0.1)),
+        max_emboss_depth: Some(max_emboss_depth),
         extrude_sweep_distance: r * 2.2,
         face_pick_point,
         cells,
