@@ -41,7 +41,7 @@ fn radial_diameter_factor(spec: &GridSpec) -> f64 {
 /// Extent (along `angle_deg`, across `angle_deg`) for a cell of size `d` in linear gradient mode.
 fn linear_extents(spec: &GridSpec, d: f64) -> (f64, f64) {
     match spec.shape {
-        CellShape::Circle | CellShape::Quatrefoil => (d, d),
+        CellShape::Circle | CellShape::Clover => (d, d),
         CellShape::Slot => (d * spec.slot_ratio.max(1.0), d),
         CellShape::Polygon => {
             let probe = build_single_cell(
@@ -67,7 +67,7 @@ fn generate_linear(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCa
         return vec![];
     }
     let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
-    let partial = spec.clip != CellClip::Whole && spec.shape != CellShape::Quatrefoil;
+    let partial = spec.clip != CellClip::Whole && spec.shape != CellShape::Clover;
     let d_max = spec.size;
     let d_min = spec.min_size.clamp(0.4, d_max);
 
@@ -415,7 +415,7 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
     let r_ref = (reach_u.max(reach_v) - d_end * factor * 0.5).max(1e-3);
     // Signed size change per unit radius: negative for Radial (center->edge), positive for RadialIn.
     let slope = (d_end - d_start) / r_ref;
-    let partial = spec.clip != CellClip::Whole && spec.shape != CellShape::Quatrefoil;
+    let partial = spec.clip != CellClip::Whole && spec.shape != CellShape::Clover;
     let extra = if partial {
         d_end * factor * 0.5 + 0.5
     } else {
@@ -615,14 +615,14 @@ mod tests {
     }
 
     #[test]
-    fn generalizes_gradient_to_polygon_slot_quatrefoil_and_radial_in() {
+    fn generalizes_gradient_to_polygon_slot_clover_and_radial_in() {
         let domain = Domain2D {
             u_min: -30.,
             u_max: 30.,
             v_min: -30.,
             v_max: 30.,
         };
-        for shape in [CellShape::Polygon, CellShape::Slot, CellShape::Quatrefoil] {
+        for shape in [CellShape::Polygon, CellShape::Slot, CellShape::Clover] {
             let spec = GridSpec {
                 shape,
                 dot_grid: DotGrid::Gradient,

@@ -1932,6 +1932,773 @@ fn build_leaf_veins_local(
     out
 }
 
+const MAX_FOLIAGE_CELLS: usize = 72_000;
+const FOLIAGE_LUT_N: usize = 64;
+
+/// Precomputed `(hw_norm, dhw_ds)` lookup table for the pointed botanical leaf
+/// envelope `sin(pi * s^0.78)^0.85` on `s in [0, 1]`, eliminating per-pixel `powf`/`sin`.
+struct FoliageLut {
+    hw: [f32; FOLIAGE_LUT_N + 1],
+    dhw: [f32; FOLIAGE_LUT_N + 1],
+}
+
+impl FoliageLut {
+    fn new() -> Self {
+        let mut hw = [0.0_f32; FOLIAGE_LUT_N + 1];
+        let mut dhw = [0.0_f32; FOLIAGE_LUT_N + 1];
+        let raw = |s: f64| -> f64 {
+            if s <= 0.0 || s >= 1.0 {
+                0.0
+            } else {
+                (PI * s.powf(0.78)).sin().powf(0.85)
+            }
+        };
+        for i in 0..=FOLIAGE_LUT_N {
+            let s = i as f64 / FOLIAGE_LUT_N as f64;
+            hw[i] = raw(s) as f32;
+            let s0 = (s - 0.008).max(1e-4);
+            let s1 = (s + 0.008).min(1.0 - 1e-4);
+            dhw[i] = ((raw(s1) - raw(s0)) / (s1 - s0)) as f32;
+        }
+        Self { hw, dhw }
+    }
+
+    #[inline]
+    fn sample(&self, s: f32) -> (f32, f32) {
+        let u = (s * FOLIAGE_LUT_N as f32).clamp(0.0, FOLIAGE_LUT_N as f32);
+        let i = (u as usize).min(FOLIAGE_LUT_N - 1);
+        let f = u - i as f32;
+        (
+            self.hw[i] + (self.hw[i + 1] - self.hw[i]) * f,
+            self.dhw[i] + (self.dhw[i + 1] - self.dhw[i]) * f,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FoliageLeaf {
+    cx: f32,
+    cy: f32,
+    len: f32,
+    inv_len: f32,
+    hw: f32,
+    inv_hw: f32,
+    cos_t: f32,
+    sin_t: f32,
+    bend4: f32,
+    arch_vp: f32,
+    z_order: f64,
+}
+
+/// Fast `f32` evaluation of one veined leaf at `(dx, dy)` (zero `powf`, zero `sin`,
+/// hardware `f32::sqrt`). Returns `None` when safely outside the leaf's influence band.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn eval_foliage_leaf(
+    dx: f32,
+    dy: f32,
+    leaf: &FoliageLeaf,
+    lut: &FoliageLut,
+    vein_pitch: f32,
+    inv_vein_pitch: f32,
+    half_rim: f32,
+    half_mid: f32,
+    half_vein: f32,
+    k: f32,
+    pad_out: f32,
+) -> Option<(bool, f32)> {
+    let lx = dx * leaf.cos_t + dy * leaf.sin_t;
+    let ly = -dx * leaf.sin_t + dy * leaf.cos_t;
+    let half_l = 0.5 * leaf.len;
+    if ly < -half_l - pad_out || ly > half_l + pad_out {
+        return None;
+    }
+    let max_x = leaf.hw + 0.25 * leaf.bend4.abs() + pad_out;
+    if lx.abs() > max_x {
+        return None;
+    }
+
+    let s = (ly + half_l) * leaf.inv_len;
+    let sc = s.clamp(0.0, 1.0);
+    let x_mid = leaf.bend4 * sc * (1.0 - sc);
+    let w = lx - x_mid;
+    let aw = w.abs();
+    let dxm_dy = leaf.bend4 * (1.0 - 2.0 * sc) * leaf.inv_len;
+
+    let d_edge = if s > 0.0 && s < 1.0 {
+        let (hw_n, dhw_ds) = lut.sample(s);
+        let hw_s = leaf.hw * hw_n;
+        let dhw_dy = leaf.hw * dhw_ds * leaf.inv_len;
+        let slope = dhw_dy - if w >= 0.0 { dxm_dy } else { -dxm_dy };
+        let d_side = (aw - hw_s) / (1.0 + slope * slope).sqrt();
+        if d_side < 0.0 {
+            d_side
+        } else if d_side > pad_out {
+            let db2 = lx * lx + (ly + half_l) * (ly + half_l);
+            let dt2 = lx * lx + (ly - half_l) * (ly - half_l);
+            let d_end2 = db2.min(dt2);
+            if d_end2 > pad_out * pad_out {
+                return None;
+            }
+            d_side.min(d_end2.sqrt())
+        } else {
+            let db2 = lx * lx + (ly + half_l) * (ly + half_l);
+            let dt2 = lx * lx + (ly - half_l) * (ly - half_l);
+            d_side.min(db2.min(dt2).sqrt())
+        }
+    } else {
+        let ey = if s <= 0.0 { ly + half_l } else { ly - half_l };
+        let d2 = lx * lx + ey * ey;
+        if d2 > pad_out * pad_out {
+            return None;
+        }
+        d2.sqrt()
+    };
+
+    if d_edge >= 0.0 {
+        return Some((true, d_edge - half_rim));
+    }
+
+    let from_rim = -d_edge - half_rim;
+    let from_mid = aw / (1.0 + dxm_dy * dxm_dy).sqrt() - half_mid;
+
+    // Smooth algebraic arch `0.35*u + 0.65*u^2` (matches `u^1.45` with zero `powf`).
+    let u_norm = (aw * leaf.inv_hw).min(1.25);
+    let arch_term = u_norm * (0.35 + 0.65 * u_norm);
+    let phi = s * leaf.len - leaf.arch_vp * arch_term;
+    let dphi_dw = -leaf.arch_vp * (0.35 + 1.30 * u_norm) * leaf.inv_hw;
+    let q = (phi * inv_vein_pitch).round();
+    let vein_dist = (phi - q * vein_pitch).abs() / (1.0 + dphi_dw * dphi_dw).sqrt();
+    let from_vein = vein_dist - half_vein;
+
+    let d_pocket = smin_f32(smin_f32(from_rim, from_mid, k), from_vein, k);
+    Some((false, d_pocket))
+}
+
+/// Overlapping veined-leaf canopy (`LeafVeinStyle::Foliage`) built via back-to-front
+/// Painter's-Order SDF compositing on `SdfGrid`, then contoured and fitted to exact DXF arcs.
+fn build_foliage_local(
+    local: Domain2D,
+    boundary: Option<(&[Vec2], &[Vec<Vec2>])>,
+    spec: &GridSpec,
+    margin: f64,
+) -> Vec<Outline> {
+    let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    let periodic_x = wrap.is_some();
+    let (x0, x1) = wrap.map_or((local.u_min, local.u_max), |w| (-w * 0.5, w * 0.5));
+    let (y0, y1) = (local.v_min, local.v_max);
+    let width = x1 - x0;
+    let height = y1 - y0;
+    let size = spec.size.max(0.4);
+    let web = spec.web.max(0.2);
+    let irr = spec.irregularity.clamp(0.0, 1.0);
+    let eff_w = if periodic_x {
+        width
+    } else {
+        width - 2.0 * margin
+    };
+    let eff_h = height - 2.0 * margin;
+    if eff_w < size * 0.7 || eff_h < size * 0.7 {
+        return vec![];
+    }
+
+    let mut rng = rng_for(spec.seed.wrapping_add(104_729));
+    // Scale vein pitch gently on very large panels so cell density stays crisp and bounded.
+    let vein_pitch = (size + web)
+        .max((width * height / 1800.0).sqrt())
+        .max(width / 128.0)
+        .max(height / 192.0);
+    let leaf_len = vein_pitch * 6.2;
+    let leaf_hw = leaf_len * 0.255;
+
+    let res_fine = (web * 0.28).clamp(0.20, 0.60);
+    let mut fine = SdfGrid::new(x0, x1, y0, y1, res_fine, MAX_FOLIAGE_CELLS, periodic_x);
+    let min_w = (1.02 * fine.dx.hypot(fine.dy)).max(web * 1.06 + 0.04);
+    let rim_w = (web * 1.32).max(min_w);
+    let mid_w = (web * 1.18).max(min_w);
+    let vein_w = min_w;
+
+    let smin_k_base = (web * 0.45).min(0.40 * size).max(0.22 * web);
+    let smin_k = if spec.corner_radius > 1e-4 {
+        (smin_k_base + spec.corner_radius * 1.25).min((0.85 * size).max(smin_k_base))
+    } else {
+        smin_k_base
+    } as f32;
+    let frame_k = (smin_k * 0.85).max(0.22 * web as f32);
+
+    // Dense staggered leaf lattice covering the panel + overhang padding so zero bare voids appear.
+    let step_x_nom = leaf_hw * 1.38;
+    let step_y = leaf_len * 0.50;
+    let (nx, step_x, start_x) = if periodic_x {
+        let cols = (width / step_x_nom).round().max(3.0) as usize;
+        (cols, width / cols as f64, x0)
+    } else {
+        let pad_x = 0.65 * leaf_len;
+        let cols = (((width + 2.0 * pad_x) / step_x_nom).ceil().max(2.0)) as usize;
+        (cols, step_x_nom, x0 - pad_x)
+    };
+    let pad_y = 0.65 * leaf_len;
+    let ny = (((height + 2.0 * pad_y) / step_y).ceil().max(2.0)) as usize;
+    let start_y = y0 - pad_y;
+
+    let mut leaves = Vec::with_capacity(nx * ny);
+    for r in 0..ny {
+        let stagger = if r % 2 == 1 { 0.5 * step_x } else { 0.0 };
+        for c in 0..nx {
+            let jx = (rng() - 0.5) * step_x * 0.58 * irr;
+            let jy = (rng() - 0.5) * step_y * 0.58 * irr;
+            let cx_raw = start_x + c as f64 * step_x + stagger + jx;
+            let cx = if periodic_x {
+                wrap_x(cx_raw, x0, fine.wrap_w)
+            } else {
+                cx_raw
+            };
+            let cy = start_y + r as f64 * step_y + jy;
+            let scale = 1.0 + (rng() - 0.5) * 0.30 * irr;
+            let len = leaf_len * scale;
+            let hw = leaf_hw * scale * (1.0 + (rng() - 0.5) * 0.18 * irr);
+            // Natural alternating botanical fan tilt (more uniform when irr -> 0).
+            let base_tilt = if (r + c) % 2 == 0 { 0.34 } else { -0.34 };
+            let theta = base_tilt + (rng() - 0.5) * 0.88 * irr;
+            let (sin_t, cos_t) = theta.sin_cos();
+            let bend = (rng() - 0.5) * 0.28 * hw * (0.35 + 0.65 * irr);
+            let arch = 1.38 + (rng() - 0.5) * 0.36 * irr;
+            let z_order = cy + (rng() - 0.5) * step_y * (0.4 + 1.1 * irr);
+            leaves.push(FoliageLeaf {
+                cx: cx as f32,
+                cy: cy as f32,
+                len: len as f32,
+                inv_len: (1.0 / len) as f32,
+                hw: hw as f32,
+                inv_hw: (1.0 / hw.max(1e-4)) as f32,
+                cos_t: cos_t as f32,
+                sin_t: sin_t as f32,
+                bend4: (4.0 * bend) as f32,
+                arch_vp: (arch * vein_pitch) as f32,
+                z_order,
+            });
+        }
+    }
+    leaves.sort_by(|a, b| a.z_order.total_cmp(&b.z_order));
+
+    let lut = FoliageLut::new();
+    let vp_f = vein_pitch as f32;
+    let inv_vp_f = (1.0 / vein_pitch) as f32;
+    let half_rim = (0.5 * rim_w) as f32;
+    let half_mid = (0.5 * mid_w) as f32;
+    let half_vein = (0.5 * vein_w) as f32;
+    let pad_out = half_rim + smin_k + 0.1;
+
+    // Rasterize leaves in back-to-front painter's order into `fine.field`.
+    fine.field.fill(-1e4_f32);
+    let gnx = fine.nx;
+    let gny = fine.ny;
+    let dx_g = fine.dx;
+    let dy_g = fine.dy;
+    let wrap_w = fine.wrap_w;
+    let wrap_wf = wrap_w as f32;
+    let half_wrap_f = 0.5 * wrap_wf;
+    let xs: Vec<f32> = (0..gnx).map(|ix| (x0 + ix as f64 * dx_g) as f32).collect();
+    let ys: Vec<f32> = (0..gny).map(|iy| (y0 + iy as f64 * dy_g) as f32).collect();
+
+    for leaf in &leaves {
+        // Tight rotated bounding box of the leaf + rim/fillet pad.
+        let half_l = 0.5 * leaf.len + pad_out;
+        let half_w = leaf.hw + 0.25 * leaf.bend4.abs() + pad_out;
+        let rx = (half_w * leaf.cos_t.abs() + half_l * leaf.sin_t.abs()) as f64;
+        let ry = (half_w * leaf.sin_t.abs() + half_l * leaf.cos_t.abs()) as f64;
+        let lcx = leaf.cx as f64;
+        let lcy = leaf.cy as f64;
+        if lcy + ry < y0 || lcy - ry > y1 {
+            continue;
+        }
+        if !periodic_x && (lcx + rx < x0 || lcx - rx > x1) {
+            continue;
+        }
+        let iy0 = (((lcy - ry - y0) / dy_g).floor().max(0.0) as usize).min(gny - 1);
+        let iy1 = (((lcy + ry - y0) / dy_g).ceil().max(0.0) as usize).min(gny - 1);
+        let mut x_spans = [(0usize, 0usize); 2];
+        let n_spans = if periodic_x && wrap_w > 0.0 {
+            if 2.0 * rx >= wrap_w {
+                x_spans[0] = (0, gnx - 1);
+                1
+            } else {
+                let lo = lcx - rx - x0;
+                let hi = lcx + rx - x0;
+                if lo < 0.0 {
+                    x_spans[0] = (0, ((hi / dx_g).ceil().max(0.0) as usize).min(gnx - 1));
+                    x_spans[1] = (
+                        (((lo + wrap_w) / dx_g).floor().max(0.0) as usize).min(gnx - 1),
+                        gnx - 1,
+                    );
+                    2
+                } else if hi > wrap_w {
+                    x_spans[0] = (
+                        ((lo / dx_g).floor().max(0.0) as usize).min(gnx - 1),
+                        gnx - 1,
+                    );
+                    x_spans[1] = (
+                        0,
+                        (((hi - wrap_w) / dx_g).ceil().max(0.0) as usize).min(gnx - 1),
+                    );
+                    2
+                } else {
+                    x_spans[0] = (
+                        ((lo / dx_g).floor().max(0.0) as usize).min(gnx - 1),
+                        ((hi / dx_g).ceil().max(0.0) as usize).min(gnx - 1),
+                    );
+                    1
+                }
+            }
+        } else {
+            let ix0 = (((lcx - rx - x0) / dx_g).floor().max(0.0) as usize).min(gnx - 1);
+            let ix1 = (((lcx + rx - x0) / dx_g).ceil().max(0.0) as usize).min(gnx - 1);
+            x_spans[0] = (ix0, ix1);
+            1
+        };
+
+        for (offset, &y) in ys[iy0..=iy1].iter().enumerate() {
+            let iy = iy0 + offset;
+            let dy = y - leaf.cy;
+            let row = iy * gnx;
+            let field_row = &mut fine.field[row..row + gnx];
+            for &(ix0, ix1) in &x_spans[..n_spans] {
+                for ix in ix0..=ix1 {
+                    let mut dx = xs[ix] - leaf.cx;
+                    if periodic_x && wrap_wf > 0.0 {
+                        if dx > half_wrap_f {
+                            dx -= wrap_wf;
+                        } else if dx < -half_wrap_f {
+                            dx += wrap_wf;
+                        }
+                    }
+                    if let Some((outside, val)) = eval_foliage_leaf(
+                        dx, dy, leaf, &lut, vp_f, inv_vp_f, half_rim, half_mid, half_vein, smin_k,
+                        pad_out,
+                    ) {
+                        if outside {
+                            field_row[ix] = smin_f32(field_row[ix], val, smin_k);
+                        } else {
+                            field_row[ix] = val;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Apply outer face border / hole boundary frame cleanly with smooth junction fillet.
+    let (fit_eps, line_eps) = fit_tolerances(size, web);
+    let frame_margin = margin + (fit_eps - 0.06).max(0.0);
+    if let Some((outer, holes)) = boundary {
+        let wall = fine.polygon_frame(outer, holes, frame_margin, size * 1.4);
+        for (f, &w_val) in fine.field.iter_mut().zip(&wall) {
+            *f = smin_f32(*f, w_val, frame_k);
+        }
+    } else {
+        let fw = if periodic_x {
+            wrap_w
+        } else {
+            (gnx - 1) as f64 * dx_g
+        };
+        let fh = (gny - 1) as f64 * dy_g;
+        let x_hi = x0 + fw;
+        let y_hi = y0 + fh;
+        for iy in 0..gny {
+            let py = y0 + iy as f64 * dy_g;
+            let dy_wall = (py - (y0 + frame_margin)).min((y_hi - frame_margin) - py);
+            let row = iy * gnx;
+            for ix in 0..gnx {
+                let d_frame = if periodic_x {
+                    dy_wall
+                } else {
+                    let px = x0 + ix as f64 * dx_g;
+                    let dx_wall = (px - (x0 + frame_margin)).min((x_hi - frame_margin) - px);
+                    dx_wall.min(dy_wall)
+                } as f32;
+                fine.field[row + ix] = smin_f32(fine.field[row + ix], d_frame, frame_k);
+            }
+        }
+    }
+
+    let mut contour_scratch = ContourScratch::default();
+    let loops = fine.extract_contours(&mut contour_scratch);
+    drop(contour_scratch);
+
+    let min_area = (0.08 * size * size).max(0.28);
+    let tolerance = (web * 0.005).min(0.012);
+    let gap = web + 2.0 * tolerance;
+    let mut boxes: Vec<Domain2D> = Vec::with_capacity(loops.len());
+    let mut out: Vec<Outline> = Vec::with_capacity(loops.len());
+    let mut local_scratch: Vec<Vec2> = Vec::with_capacity(64);
+    for mut lp in loops {
+        let area = poly_area2(&lp);
+        if area.abs() < min_area {
+            continue;
+        }
+        if area < 0.0 {
+            lp.reverse();
+        }
+        let smoothed = chaikin_closed(&rdp_closed(&lp, (size * 0.017).min(0.090 * web)), 2);
+        if smoothed.len() < 3 {
+            continue;
+        }
+        let (arc_outline, sampled) =
+            fit_arc_outline(&smoothed, fit_eps, line_eps, tolerance, &mut local_scratch);
+        if arc_outline.len() < 3 || sampled.len() < 3 {
+            continue;
+        }
+        if poly_area2(&sampled) < min_area || poly_self_intersects(&sampled) {
+            continue;
+        }
+        let b = bounds(&sampled);
+        if periodic_x && b.u_max - b.u_min + 2.0 * tolerance > 1.2 * fine.wrap_w / TAU {
+            continue;
+        }
+        if boxes.iter().zip(&out).any(|(other, (_, vertices))| {
+            if b.v_max + gap < other.v_min || other.v_max + gap < b.v_min {
+                return false;
+            }
+            let dx = 0.5 * (b.u_min + b.u_max - other.u_min - other.u_max);
+            let shift = dx - wrap_dx(dx, fine.wrap_w);
+            b.u_max + gap >= other.u_min + shift
+                && other.u_max + shift + gap >= b.u_min
+                && !web_clear(&sampled, vertices, shift, gap)
+        }) {
+            continue;
+        }
+        boxes.push(b);
+        out.push((arc_outline, sampled));
+    }
+    out
+}
+
+const MAX_PALM_TILE_CELLS: usize = 20_000;
+
+/// Smooth organic S-waved flat-top hexagon SDF (`> 0` inside inset tile, `< 0` outside).
+/// Each edge is displaced by an odd sine wave `amp * sin(pi * u)` (`u in [-1, 1]`),
+/// so across every shared edge in the 3-colored hex tiling (`0° / +120° / -120°`),
+/// both neighboring tiles trace the exact same world curve with uniform `>= web` border wall.
+#[inline]
+fn palm_organic_hex_sdf(x: f32, y: f32, r_hex: f32, hw_hex: f32, k_hex: f32) -> f32 {
+    const SQRT3_HALF: f32 = 0.866_025_4;
+    const NORMALS: [(f32, f32); 6] = [
+        (0.0, 1.0),
+        (SQRT3_HALF, 0.5),
+        (SQRT3_HALF, -0.5),
+        (0.0, -1.0),
+        (-SQRT3_HALF, -0.5),
+        (-SQRT3_HALF, 0.5),
+    ];
+    let r_ap = r_hex * SQRT3_HALF;
+    let inv_half_edge = 2.0 / r_hex;
+    let amp = 0.055 * r_hex;
+    let pi_f = std::f32::consts::PI;
+    let slope_scale = amp * pi_f * inv_half_edge;
+
+    let mut d = 1e6_f32;
+    for (idx, &(nx, ny)) in NORMALS.iter().enumerate() {
+        let tx = -ny;
+        let ty = nx;
+        let dn = x * nx + y * ny;
+        let s = x * tx + y * ty;
+        let u = (s * inv_half_edge).clamp(-1.0, 1.0);
+        let (su, cu) = (pi_f * u).sin_cos();
+        let wave = amp * su;
+        let dwave_ds = slope_scale * cu;
+        let d_edge = (r_ap + wave - dn) / (1.0 + dwave_ds * dwave_ds).sqrt() - hw_hex;
+        d = if idx == 0 {
+            d_edge
+        } else {
+            smin_f32(d, d_edge, k_hex)
+        };
+    }
+    d
+}
+
+/// Evaluate one canonical Palm-Fan hex motif (main fan pointing DOWN `-Y`, off-center
+/// smiling crescent eye hub at `+0.26*R`, 10 curving front rays + 3 broad back pockets).
+#[inline]
+fn eval_palm_tile_sdf(
+    x: f32,
+    y: f32,
+    r_hex: f32,
+    hw_hex: f32,
+    hw_spoke: f32,
+    collar_pad: f32,
+    k_fillet: f32,
+) -> f32 {
+    let pi_f = std::f32::consts::PI;
+    let tau_f = std::f32::consts::TAU;
+    let d_hex = palm_organic_hex_sdf(x, y, r_hex, hw_hex, hw_hex * 2.2);
+    if d_hex < -k_fillet * 2.0 {
+        return d_hex;
+    }
+
+    let hy = 0.26 * r_hex;
+    let dx = x;
+    let dy = y - hy;
+    let r = (dx * dx + dy * dy).sqrt();
+
+    // 1. Off-center smiling crescent eye cutout facing UP inside the solid hub.
+    let r_eo = 0.195 * r_hex;
+    let r_ei = 0.165 * r_hex;
+    let c_out_y = hy - 0.01 * r_hex;
+    let c_in_y = hy + 0.095 * r_hex;
+    let dist_out = (dx * dx + (y - c_out_y) * (y - c_out_y)).sqrt();
+    let dist_in = (dx * dx + (y - c_in_y) * (y - c_in_y)).sqrt();
+    let d_eye_out = r_eo - dist_out;
+    let d_eye_in = dist_in - r_ei;
+    let k_eye = (0.35 * (2.0 * hw_spoke)).max(0.035 * r_hex);
+    let d_eye = smin_f32(d_eye_out, d_eye_in, k_eye);
+
+    // 2. Solid collar around crescent eye (`>= web` clearance).
+    let d_collar = dist_out - (r_eo + collar_pad);
+
+    // 3. Gracefully sweeping radiating palm spokes (denser in front 220°, broader in back 140°).
+    let ang = dy.atan2(dx);
+    let rel = (ang + 1.5 * pi_f).rem_euclid(tau_f) - pi_f;
+    let r_start = r_eo + collar_pad * 0.95;
+    let inv_span = 1.0 / (1.05 * r_hex);
+    let r_norm = ((r - r_start) * inv_span).max(0.0);
+    // Smooth algebraic bend curve `r_norm * sqrt(r_norm)` (~ `r_norm^1.5`, zero `powf`).
+    let rn_sqrt = r_norm.sqrt();
+    let rn_bend = r_norm * rn_sqrt;
+    let drn_bend = 1.5 * rn_sqrt * inv_span;
+
+    const BEND_AMP: f32 = 0.52;
+    let (s_rel, c_rel) = rel.sin_cos();
+    let bend = BEND_AMP * s_rel * rn_bend;
+    let u_rel = rel - bend;
+
+    const C_WARP: f32 = 0.44;
+    let (su_rel, cu_rel) = u_rel.sin_cos();
+    let u_warped = u_rel + C_WARP * su_rel;
+    let du_drel = 1.0 + C_WARP * cu_rel;
+
+    const N_RAYS: f32 = 13.0;
+    let sector = tau_f / N_RAYS;
+    let spoke_idx = (u_warped / sector - 0.5).round() + 0.5;
+    let ang_to_spoke = (u_warped - spoke_idx * sector).abs();
+
+    let dbend_dr = BEND_AMP * s_rel * drn_bend;
+    let dbend_drel = BEND_AMP * c_rel * rn_bend;
+    let du_dtheta = du_drel * (1.0 - dbend_drel);
+    let du_dr = -du_drel * dbend_dr;
+    let grad_mag = ((du_dtheta / r.max(1e-3)).powi(2) + du_dr * du_dr).sqrt();
+    let d_spoke = ang_to_spoke / grad_mag.max(1e-6) - hw_spoke;
+
+    let d_rays = smin_f32(smin_f32(d_hex, d_collar, k_fillet), d_spoke, k_fillet);
+    d_eye.max(d_rays)
+}
+
+/// Build the ~14 exact DXF-arc pockets of ONE canonical Palm-Fan hex tile centered at `(0, 0)`.
+fn build_palm_tile(r_hex: f64, size: f64, web: f64, corner_radius: f64) -> Vec<Outline> {
+    let extent = 1.12 * r_hex;
+    let target_res = (web * 0.16).clamp(0.10, 0.35);
+    let mut tile = SdfGrid::new(
+        -extent,
+        extent,
+        -extent,
+        extent,
+        target_res,
+        MAX_PALM_TILE_CELLS,
+        false,
+    );
+    let cell_diag = tile.dx.hypot(tile.dy);
+    let hw_hex = (0.5 * web + 0.45 * cell_diag + 0.03) as f32;
+    let hw_spoke = (0.5 * web + 0.35 * cell_diag + 0.03) as f32;
+    let collar_pad = (web * 1.08 + 0.35 * cell_diag + 0.03) as f32;
+    let k_fillet = (web * 0.72 + (corner_radius.max(0.0) * 1.1).min(0.65 * size.max(0.4))) as f32;
+    let r_f = r_hex as f32;
+
+    let nx = tile.nx;
+    let ny = tile.ny;
+    for iy in 0..ny {
+        let y = tile.ys[iy];
+        let row = iy * nx;
+        for ix in 0..nx {
+            let x = tile.xs[ix];
+            tile.field[row + ix] =
+                eval_palm_tile_sdf(x, y, r_f, hw_hex, hw_spoke, collar_pad, k_fillet);
+        }
+    }
+
+    let mut scratch = ContourScratch::default();
+    let loops = tile.extract_contours(&mut scratch);
+    drop(scratch);
+
+    let (fit_eps, line_eps) = fit_tolerances(size, web);
+    let tolerance = (web * 0.005).min(0.012);
+    let min_area = (0.04 * size * size).max(0.20);
+    let gap = web + 2.0 * tolerance;
+    let mut boxes: Vec<Domain2D> = Vec::with_capacity(loops.len());
+    let mut out: Vec<Outline> = Vec::with_capacity(loops.len());
+    let mut local_scratch: Vec<Vec2> = Vec::with_capacity(64);
+    for mut lp in loops {
+        let area = poly_area2(&lp);
+        if area.abs() < min_area {
+            continue;
+        }
+        if area < 0.0 {
+            lp.reverse();
+        }
+        let smoothed = chaikin_closed(&rdp_closed(&lp, (size * 0.015).min(0.085 * web)), 2);
+        if smoothed.len() < 3 {
+            continue;
+        }
+        let (arc_outline, sampled) =
+            fit_arc_outline(&smoothed, fit_eps, line_eps, tolerance, &mut local_scratch);
+        if arc_outline.len() < 3 || sampled.len() < 3 {
+            continue;
+        }
+        if poly_area2(&sampled) < min_area || poly_self_intersects(&sampled) {
+            continue;
+        }
+        let b = bounds(&sampled);
+        if boxes.iter().zip(&out).any(|(other, (_, vertices))| {
+            b.v_max + gap >= other.v_min
+                && other.v_max + gap >= b.v_min
+                && b.u_max + gap >= other.u_min
+                && other.u_max + gap >= b.u_min
+                && !web_clear(&sampled, vertices, 0.0, gap)
+        }) {
+            continue;
+        }
+        boxes.push(b);
+        out.push((arc_outline, sampled));
+    }
+    out
+}
+
+/// 3-way 120°-rotated Palm-Fan hexagonal tiling (`LeafVeinStyle::Palm`): computes ONE
+/// canonical organic-hex fan tile and stamps its 3 rotations (`0°`, `+120°`, `-120°`)
+/// across the 3-colored flat-top hexagonal lattice, then clips cleanly to boundary & margin.
+fn build_palm_local(
+    local: Domain2D,
+    boundary: Option<(&[Vec2], &[Vec<Vec2>])>,
+    spec: &GridSpec,
+    margin: f64,
+) -> Vec<CellCandidate> {
+    let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    let periodic_x = wrap.is_some();
+    let (x0, x1) = wrap.map_or((local.u_min, local.u_max), |w| (-w * 0.5, w * 0.5));
+    let (y0, y1) = (local.v_min, local.v_max);
+    let width = x1 - x0;
+    let height = y1 - y0;
+    let size = spec.size.max(0.4);
+    let web = spec.web.max(0.2);
+    let eff_w = if periodic_x {
+        width
+    } else {
+        width - 2.0 * margin
+    };
+    let eff_h = height - 2.0 * margin;
+    if eff_w < size * 0.7 || eff_h < size * 0.7 {
+        return vec![];
+    }
+
+    let r_nom = 2.6 * size + 3.2 * web;
+    let (r_hex, wrap_cols) = if let Some(w) = wrap {
+        let cols = (w / (3.0 * r_nom)).round().max(1.0) as i32;
+        (w / (3.0 * cols as f64), cols)
+    } else {
+        (r_nom, 0)
+    };
+    let canonical = build_palm_tile(r_hex, size, web, spec.corner_radius);
+    if canonical.is_empty() {
+        return vec![];
+    }
+
+    // Precompute the 3 rotations (0°, +120°, -120°) with cached local bounding boxes.
+    let angles = [0.0_f64, TAU / 3.0, -TAU / 3.0];
+    let templates: Vec<Vec<(Outline, Domain2D)>> = angles
+        .iter()
+        .map(|&ang| {
+            canonical
+                .iter()
+                .map(|(arc, verts)| {
+                    let rot_arc: Vec<(Vec2, f64)> = arc
+                        .iter()
+                        .map(|&(p, b)| (if ang == 0.0 { p } else { rot2(p, ang) }, b))
+                        .collect();
+                    let rot_verts: Vec<Vec2> = verts
+                        .iter()
+                        .map(|&p| if ang == 0.0 { p } else { rot2(p, ang) })
+                        .collect();
+                    let bb = bounds(&rot_verts);
+                    ((rot_arc, rot_verts), bb)
+                })
+                .collect()
+        })
+        .collect();
+
+    let sq3 = 3.0_f64.sqrt();
+    let pad = 1.15 * r_hex;
+    let (q_min, q_max) = if periodic_x {
+        (0, 2 * wrap_cols - 1)
+    } else {
+        (
+            ((x0 - pad) / (1.5 * r_hex)).floor() as i32,
+            ((x1 + pad) / (1.5 * r_hex)).ceil() as i32,
+        )
+    };
+
+    let mut stamped = Vec::new();
+    let max_cyl_span = wrap.map_or(f64::INFINITY, |w| 1.2 * w / TAU);
+    for q in q_min..=q_max {
+        let cx_raw = 1.5 * r_hex * q as f64;
+        let cx = if let Some(w) = wrap {
+            wrap_x(cx_raw, -w * 0.5, w)
+        } else {
+            cx_raw
+        };
+        let r_min = ((y0 - pad) / (sq3 * r_hex) - 0.5 * q as f64).floor() as i32;
+        let r_max = ((y1 + pad) / (sq3 * r_hex) - 0.5 * q as f64).ceil() as i32;
+        for r in r_min..=r_max {
+            let cy = sq3 * r_hex * (r as f64 + 0.5 * q as f64);
+            let color = (q - r).rem_euclid(3) as usize;
+            for ((arc, verts), bb) in &templates[color] {
+                if cy + bb.v_max < y0 + margin - 1e-3 || cy + bb.v_min > y1 - margin + 1e-3 {
+                    continue;
+                }
+                let mut ox = cx;
+                if let Some(w) = wrap {
+                    let mid_x = ox + 0.5 * (bb.u_min + bb.u_max);
+                    if mid_x < -w * 0.5 {
+                        ox += w;
+                    } else if mid_x >= w * 0.5 {
+                        ox -= w;
+                    }
+                    if bb.u_max - bb.u_min > max_cyl_span {
+                        continue;
+                    }
+                } else if ox + bb.u_max < x0 + margin - 1e-3 || ox + bb.u_min > x1 - margin + 1e-3 {
+                    continue;
+                }
+                let shifted_arc: Vec<(Vec2, f64)> = arc
+                    .iter()
+                    .map(|&(p, b)| ([p[0] + ox, p[1] + cy], b))
+                    .collect();
+                let shifted_verts: Vec<Vec2> =
+                    verts.iter().map(|&p| [p[0] + ox, p[1] + cy]).collect();
+                stamped.push(candidate_from_outline(shifted_arc, shifted_verts, size));
+            }
+        }
+    }
+
+    if stamped.is_empty() {
+        return vec![];
+    }
+    let rect = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let (outer, holes) = boundary.unwrap_or((&rect, &[]));
+    let local_spec = GridSpec {
+        angle_deg: 0.0,
+        ..*spec
+    };
+    clip::clip_cells_to_boundary(stamped, outer, holes, &local_spec, margin, periodic_x)
+}
+
 fn candidate_from_outline(
     arc_outline: Vec<(Vec2, f64)>,
     vertices: Vec<Vec2>,
@@ -2226,7 +2993,27 @@ fn generate_with_boundary(
     } else {
         Layout::Contour
     };
-    let raw = build_leaf_veins_local(local_dom, layout, bound_ref, spec, margin);
+    if spec.leaf_vein_style == LeafVeinStyle::Palm {
+        let mut cells = build_palm_local(local_dom, bound_ref, spec, margin);
+        let need_xform = angle.abs() >= 1e-6 || center != [0.0; 2];
+        if need_xform {
+            for cell in &mut cells {
+                for (p, _) in &mut cell.arc_outline {
+                    *p = from_local(*p);
+                }
+                for p in &mut cell.vertices {
+                    *p = from_local(*p);
+                }
+                cell.center = from_local(cell.center);
+            }
+        }
+        return cells;
+    }
+    let raw = if spec.leaf_vein_style == LeafVeinStyle::Foliage {
+        build_foliage_local(local_dom, bound_ref, spec, margin)
+    } else {
+        build_leaf_veins_local(local_dom, layout, bound_ref, spec, margin)
+    };
 
     let need_xform = angle.abs() >= 1e-6 || center != [0.0; 2];
     raw.into_iter()
@@ -2724,6 +3511,207 @@ mod tests {
         );
         for c in &rounded_cells {
             assert!(c.arc_outline.len() >= 3);
+        }
+    }
+
+    #[test]
+    fn foliage_produces_valid_dxf_arcs_respects_margin_web_holes_and_wrap() {
+        let web = 1.5;
+        let margin = 1.5;
+        let spec = GridSpec {
+            shape: CellShape::LeafVein,
+            leaf_vein_style: LeafVeinStyle::Foliage,
+            size: 5.0,
+            web,
+            seed: 7,
+            irregularity: 0.7,
+            ..Default::default()
+        };
+        let d = rect_domain(60.0, 90.0);
+        let cells = generate(d, &spec, margin);
+        assert!(cells.len() >= 25, "got only {} foliage cells", cells.len());
+        let mut min_gap = f64::INFINITY;
+        for i in 0..cells.len() {
+            assert!(cells[i].arc_outline.len() >= 3);
+            assert!(poly_area2(&cells[i].vertices) > 0.25);
+            for &[x, y] in &cells[i].vertices {
+                assert!(
+                    x >= margin - 0.15
+                        && x <= 60.0 - margin + 0.15
+                        && y >= margin - 0.15
+                        && y <= 90.0 - margin + 0.15,
+                    "foliage vertex ({x}, {y}) violated margin"
+                );
+            }
+            for j in (i + 1)..cells.len() {
+                if dist_sq2(cells[i].center, cells[j].center) > 25.0 * 25.0 {
+                    continue;
+                }
+                for &p in &cells[i].vertices {
+                    min_gap = min_gap.min(dist_to_poly_edges2(&cells[j].vertices, p));
+                }
+                for &p in &cells[j].vertices {
+                    min_gap = min_gap.min(dist_to_poly_edges2(&cells[i].vertices, p));
+                }
+            }
+        }
+        assert!(
+            min_gap >= web - 0.05,
+            "foliage min_gap={min_gap} < web={web}"
+        );
+
+        // Circular boundary + center bolt hole.
+        let disc: Vec<Vec2> = (0..48)
+            .map(|k| {
+                let a = TAU * k as f64 / 48.0;
+                [35.0 * a.cos(), 35.0 * a.sin()]
+            })
+            .collect();
+        let hole: Vec<Vec2> = (0..24)
+            .map(|k| {
+                let a = TAU * k as f64 / 24.0;
+                [8.0 * a.cos(), 8.0 * a.sin()]
+            })
+            .collect();
+        let bounded = generate_bounded(
+            Domain2D {
+                u_min: -35.0,
+                u_max: 35.0,
+                v_min: -35.0,
+                v_max: 35.0,
+            },
+            &disc,
+            &[hole],
+            &spec,
+            margin,
+        );
+        assert!(bounded.len() >= 12);
+        for c in &bounded {
+            for &[x, y] in &c.vertices {
+                let r = x.hypot(y);
+                assert!(
+                    r <= 35.0 - margin + 0.2 && r >= 8.0 + margin - 0.2,
+                    "bounded foliage vertex r={r} violated outer/hole margin"
+                );
+            }
+        }
+
+        // Seamless 360-degree cylinder wrap.
+        let w = TAU * 20.0;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.0,
+            v_max: 60.0,
+        };
+        let cyl_spec = GridSpec {
+            wrap_width: Some(w),
+            ..spec
+        };
+        let cyl_cells = generate(cyl, &cyl_spec, margin);
+        assert!(cyl_cells.len() >= 25);
+        for c in &cyl_cells {
+            assert!(c.arc_outline.len() >= 3);
+            let b = bounds(&c.vertices);
+            assert!(b.u_max - b.u_min <= 1.25 * (w / TAU));
+        }
+    }
+
+    #[test]
+    fn palm_produces_valid_dxf_arcs_respects_margin_web_holes_and_wrap() {
+        let web = 1.5;
+        let margin = 1.5;
+        let spec = GridSpec {
+            shape: CellShape::LeafVein,
+            leaf_vein_style: LeafVeinStyle::Palm,
+            size: 5.0,
+            web,
+            ..Default::default()
+        };
+        let d = rect_domain(60.0, 100.0);
+        let cells = generate(d, &spec, margin);
+        assert!(cells.len() >= 40, "got only {} palm cells", cells.len());
+        let mut min_gap = f64::INFINITY;
+        for i in 0..cells.len() {
+            assert!(cells[i].arc_outline.len() >= 3);
+            assert!(poly_area2(&cells[i].vertices) > 0.20);
+            for &[x, y] in &cells[i].vertices {
+                assert!(
+                    x >= margin - 0.15
+                        && x <= 60.0 - margin + 0.15
+                        && y >= margin - 0.15
+                        && y <= 100.0 - margin + 0.15,
+                    "palm vertex ({x}, {y}) violated margin"
+                );
+            }
+            for j in (i + 1)..cells.len() {
+                if dist_sq2(cells[i].center, cells[j].center) > 25.0 * 25.0 {
+                    continue;
+                }
+                for &p in &cells[i].vertices {
+                    min_gap = min_gap.min(dist_to_poly_edges2(&cells[j].vertices, p));
+                }
+                for &p in &cells[j].vertices {
+                    min_gap = min_gap.min(dist_to_poly_edges2(&cells[i].vertices, p));
+                }
+            }
+        }
+        assert!(min_gap >= web - 0.08, "palm min_gap={min_gap} < web={web}");
+
+        // Circular boundary + center bolt hole.
+        let disc: Vec<Vec2> = (0..48)
+            .map(|k| {
+                let a = TAU * k as f64 / 48.0;
+                [40.0 * a.cos(), 40.0 * a.sin()]
+            })
+            .collect();
+        let hole: Vec<Vec2> = (0..24)
+            .map(|k| {
+                let a = TAU * k as f64 / 24.0;
+                [9.0 * a.cos(), 9.0 * a.sin()]
+            })
+            .collect();
+        let bounded = generate_bounded(
+            Domain2D {
+                u_min: -40.0,
+                u_max: 40.0,
+                v_min: -40.0,
+                v_max: 40.0,
+            },
+            &disc,
+            &[hole],
+            &spec,
+            margin,
+        );
+        assert!(bounded.len() >= 20);
+        for c in &bounded {
+            for &[x, y] in &c.vertices {
+                let r = x.hypot(y);
+                assert!(
+                    r <= 40.0 - margin + 0.2 && r >= 9.0 + margin - 0.2,
+                    "bounded palm vertex r={r} violated outer/hole margin"
+                );
+            }
+        }
+
+        // Seamless 360-degree cylinder wrap.
+        let w = TAU * 22.0;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.0,
+            v_max: 60.0,
+        };
+        let cyl_spec = GridSpec {
+            wrap_width: Some(w),
+            ..spec
+        };
+        let cyl_cells = generate(cyl, &cyl_spec, margin);
+        assert!(cyl_cells.len() >= 40);
+        for c in &cyl_cells {
+            assert!(c.arc_outline.len() >= 3);
+            let b = bounds(&c.vertices);
+            assert!(b.u_max - b.u_min <= 1.25 * (w / TAU));
         }
     }
 }

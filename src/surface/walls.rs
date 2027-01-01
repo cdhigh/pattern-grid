@@ -613,13 +613,18 @@ pub(super) fn general(ctx: &mut Context, input: &FaceInput, params: &Params) -> 
         && (params.grid.is_fibonacci()
             || params.grid.is_gradient()
             || params.grid.is_packed()
+            || params.grid.is_styled_square()
+            || params.grid.is_chevron_stripe()
             || params.grid.is_interlaced_diamond()
             || params.grid.is_plaid_diamond()
             || params.grid.is_pinwheel_diamond()
             || params.grid.is_chevron_diamond()
             || params.grid.is_bracketed_diamond()
+            || params.grid.is_weave_diamond()
+            || params.grid.is_twill_diamond()
             || params.grid.is_styled_triangle()
-            || params.grid.is_lattice_quatrefoil()
+            || params.grid.is_styled_clover()
+            || params.grid.is_styled_slot()
             || matches!(
                 params.grid.shape,
                 CellShape::Kumiko

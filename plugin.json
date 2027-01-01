@@ -1,9 +1,9 @@
 {
   "id": "pattern-grid",
   "name": "Pattern Grid",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "min_host_version": "0.71.0",
-  "description": "Creates editable cut or raised geometric patterns across 18 shapes (polygon, square, diamond, circle, concentric, slot, quatrefoil, Seigaiha, Shippo, Kumiko, Kagome, cube, Y-chevron, ice ray, Voronoi, leaf vein) on flat & curved faces.",
+  "description": "Creates editable cut or raised patterns across 18 shapes & 70+ styles (polygon, square, diamond, circle, concentric, slot, clover, Seigaiha, Shippo, Kumiko, Kagome, cube, Y-chevron, ice ray, Voronoi, leaf vein) on flat & curved faces.",
   "capabilities": [
     "commands@0.2",
     "storage@0.1",
@@ -48,7 +48,7 @@
         { "const": "concentric", "title": "Concentric", "x-solidcraft-swatch": "icons/concentric.png" },
         { "const": "slot", "title": "Slot", "x-solidcraft-swatch": "icons/slot.png" },
         { "const": "stripe", "title": "Stripe", "x-solidcraft-swatch": "icons/stripe.png" },
-        { "const": "quatrefoil", "title": "Quatrefoil", "x-solidcraft-swatch": "icons/quatrefoil.png" },
+        { "const": "clover", "title": "Clover", "x-solidcraft-swatch": "icons/clover.png" },
         { "const": "seigaiha", "title": "Seigaiha", "x-solidcraft-swatch": "icons/seigaiha.png" },
         { "const": "shippo", "title": "Shippo", "x-solidcraft-swatch": "icons/shippo.png" },
         { "const": "kumiko", "title": "Kumiko", "x-solidcraft-swatch": "icons/kumiko.png" },
@@ -60,16 +60,68 @@
         { "const": "leaf_vein", "title": "Leaf Vein", "x-solidcraft-swatch": "icons/leaf_vein.png" }
       ]
     },
-    "quatrefoil_style": {
+    "square_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic standalone quatrefoils or Lattice (square cross grid bars passing through checkerboard quatrefoils).",
+      "description": "Classic uniform square grid (with optional alternating basketweave stripes), Pinwheel Pythagorean two-square tiling, Lattice cross-linked checkerboard squares, Tumbled alternating 0°/45° squares with closed-waist trapezoid pockets, Deco overlapping nested 45° square scales, Fretwork cross-spoked nested 45° squares, Tic-Tac-Toe stencil dashed-slot grid with seeded no-three-in-a-row X/O marks, Sudoku stencil dashed-slot grid with rounded-arc 1–9 paint-stencil digits (8-neighbor & 3×3/9-cell Sudoku unique), Mosaic mirrored diagonal-link square tiles with L-brackets and beveled corner pockets, Kite chiral 60°/90°/120°/90° right-kite pinwheels framing tilted squares, or Bowtie interlocking 0°/90° pinched hourglass tiles.",
       "default": "classic",
       "oneOf": [
-        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/quatrefoil.png" },
-        { "const": "lattice", "title": "Lattice", "x-solidcraft-swatch": "icons/quatrefoil_lattice.png" }
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/square.png" },
+        { "const": "pinwheel", "title": "Pinwheel", "x-solidcraft-swatch": "icons/square_pinwheel.png" },
+        { "const": "lattice", "title": "Lattice", "x-solidcraft-swatch": "icons/square_lattice.png" },
+        { "const": "tumbled", "title": "Tumbled", "x-solidcraft-swatch": "icons/square_tumbled.png" },
+        { "const": "deco", "title": "Deco", "x-solidcraft-swatch": "icons/square_deco.png" },
+        { "const": "fretwork", "title": "Fretwork", "x-solidcraft-swatch": "icons/square_fretwork.png" },
+        { "const": "tic_tac_toe", "title": "Tic-Tac-Toe", "x-solidcraft-swatch": "icons/square_tic_tac_toe.png" },
+        { "const": "sudoku", "title": "Sudoku", "x-solidcraft-swatch": "icons/square_sudoku.png" },
+        { "const": "mosaic", "title": "Mosaic", "x-solidcraft-swatch": "icons/square_mosaic.png" },
+        { "const": "kite", "title": "Kite", "x-solidcraft-swatch": "icons/square_kite.png" },
+        { "const": "bowtie", "title": "Bowtie", "x-solidcraft-swatch": "icons/square_bowtie.png" }
       ],
-      "x-solidcraft-visible-when": { "field": "shape", "eq": "quatrefoil" }
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "square" }
+    },
+    "square_ratio": {
+      "type": "number",
+      "title": "Small ratio",
+      "description": "Size balance between secondary openings and main squares (Pinwheel: small square ratio; Lattice: diagonal channel width; Fretwork: inner square vs surrounding ring balance; Mosaic: L-bracket width vs diagonal link width; Kite: tilted square size vs kite sharpness; Bowtie: waist pinch depth; 0.5 = balanced default).",
+      "default": 0.5,
+      "minimum": 0.15,
+      "maximum": 0.85,
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "square" },
+          { "field": "square_style", "in": ["pinwheel", "lattice", "fretwork", "mosaic", "kite", "bowtie"] }
+        ]
+      }
+    },
+    "empty_ratio": {
+      "type": "number",
+      "title": "Empty ratio",
+      "description": "Normalized fraction of empty cells (0 = full board, 0.3 = balanced default, 1 = maximum blanks: empty dashed grid in Tic-Tac-Toe, or 1 digit kept per 3×3 block in Sudoku).",
+      "default": 0.3,
+      "minimum": 0,
+      "maximum": 1,
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "square" },
+          { "field": "square_style", "in": ["tic_tac_toe", "sudoku"] }
+        ]
+      }
+    },
+    "clover_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic standalone four-leaf clovers, Lattice cross grid bars passing through checkerboard clovers, Petal four-petal teardrop clovers with interstitial four-pointed concave stars, Blossom alternating 0°/45° checkerboard four-leaf clovers, Moroccan pointed ogee clovers with circular ring hubs and concave diamond pockets, or Rosette square-framed breeze-block rosettes with a central oculus, four pointed edge arches, and concave corner pockets.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/clover.png" },
+        { "const": "lattice", "title": "Lattice", "x-solidcraft-swatch": "icons/clover_lattice.png" },
+        { "const": "petal", "title": "Petal", "x-solidcraft-swatch": "icons/clover_petal.png" },
+        { "const": "blossom", "title": "Blossom", "x-solidcraft-swatch": "icons/clover_blossom.png" },
+        { "const": "moroccan", "title": "Moroccan", "x-solidcraft-swatch": "icons/clover_moroccan.png" },
+        { "const": "rosette", "title": "Rosette", "x-solidcraft-swatch": "icons/clover_rosette.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "clover" }
     },
     "dot_grid": {
       "type": "string",
@@ -92,8 +144,8 @@
           { "field": "shape", "in": ["polygon", "circle"] },
           {
             "all": [
-              { "field": "shape", "eq": "quatrefoil" },
-              { "not": { "field": "quatrefoil_style", "eq": "lattice" } }
+              { "field": "shape", "eq": "clover" },
+              { "not": { "field": "clover_style", "in": ["lattice", "petal", "blossom", "moroccan", "rosette"] } }
             ]
           }
         ]
@@ -107,7 +159,9 @@
         { "const": "hexagonal", "title": "Hexagonal", "x-solidcraft-swatch": "icons/slot.png" },
         { "const": "square", "title": "Square", "x-solidcraft-swatch": "icons/slot_square.png" },
         { "const": "fibonacci", "title": "Fibonacci", "x-solidcraft-swatch": "icons/slot_fibonacci.png" },
-        { "const": "gradient", "title": "Gradient", "x-solidcraft-swatch": "icons/slot_gradient.png" }
+        { "const": "gradient", "title": "Gradient", "x-solidcraft-swatch": "icons/slot_gradient.png" },
+        { "const": "weave", "title": "Weave", "x-solidcraft-swatch": "icons/slot_weave.png" },
+        { "const": "lattice", "title": "Lattice", "x-solidcraft-swatch": "icons/slot_lattice.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "slot" }
     },
@@ -159,8 +213,8 @@
                   { "field": "shape", "in": ["polygon", "circle"] },
                   {
                     "all": [
-                      { "field": "shape", "eq": "quatrefoil" },
-                      { "not": { "field": "quatrefoil_style", "eq": "lattice" } }
+                      { "field": "shape", "eq": "clover" },
+                      { "not": { "field": "clover_style", "in": ["lattice", "petal", "blossom", "moroccan", "rosette"] } }
                     ]
                   }
                 ]
@@ -190,14 +244,73 @@
       "maximum": 16,
       "x-solidcraft-visible-when": { "field": "shape", "eq": "polygon" }
     },
+    "stripe_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic parallel louver stripes, Chevron 45° herringbone stripes, Wave in-phase parallel wavy stripes, or Wave (Opposed) alternating 180° mirrored wavy stripes.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/stripe.png" },
+        { "const": "chevron", "title": "Chevron", "x-solidcraft-swatch": "icons/stripe_chevron.png" },
+        { "const": "wave", "title": "Wave", "x-solidcraft-swatch": "icons/stripe_wave.png" },
+        { "const": "wave_alt", "title": "Wave (Opposed)", "x-solidcraft-swatch": "icons/stripe_wave_alt.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "stripe" }
+    },
     "slot_ratio": {
       "type": "number",
-      "title": "Slot ratio",
-      "description": "Total slot length divided by slot width.",
+      "title": "Length ratio",
+      "description": "Length-to-width ratio (Slot: total slot length / width, or oval aspect ratio in Weave / Lattice; Chevron stripe: 45° slant length / width; Wave stripe: half-wavelength / width).",
       "default": 2.5,
       "minimum": 1.0,
       "maximum": 8.0,
-      "x-solidcraft-visible-when": { "field": "shape", "eq": "slot" }
+      "x-solidcraft-defaults": [
+        {
+          "when": {
+            "all": [
+              { "field": "shape", "eq": "slot" },
+              { "field": "slot_layout", "in": ["weave", "lattice"] }
+            ]
+          },
+          "value": 2.0
+        },
+        {
+          "when": {
+            "not": {
+              "all": [
+                { "field": "shape", "eq": "slot" },
+                { "field": "slot_layout", "in": ["weave", "lattice"] }
+              ]
+            }
+          },
+          "value": 2.5
+        }
+      ],
+      "x-solidcraft-visible-when": {
+        "any": [
+          { "field": "shape", "eq": "slot" },
+          {
+            "all": [
+              { "field": "shape", "eq": "stripe" },
+              { "field": "stripe_style", "in": ["chevron", "wave", "wave_alt"] }
+            ]
+          }
+        ]
+      }
+    },
+    "wave_amplitude": {
+      "type": "number",
+      "title": "Wave amplitude",
+      "description": "Curvature depth of wavy stripes (0.1 = gentle ripple, 1.0 = deep wave).",
+      "default": 0.5,
+      "minimum": 0.1,
+      "maximum": 1.0,
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "stripe" },
+          { "field": "stripe_style", "in": ["wave", "wave_alt"] }
+        ]
+      }
     },
     "end_style": {
       "type": "string",
@@ -210,52 +323,105 @@
       ],
       "x-solidcraft-visible-when": {
         "any": [
-          { "field": "shape", "in": ["slot", "stripe"] },
+          {
+            "all": [
+              { "field": "shape", "eq": "slot" },
+              { "not": { "field": "slot_layout", "in": ["weave", "lattice"] } }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "stripe" },
+              { "not": { "field": "stripe_style", "eq": "chevron" } }
+            ]
+          },
           {
             "all": [
               { "field": "shape", "eq": "square" },
+              { "not": { "field": "square_style", "in": ["pinwheel", "lattice", "tumbled", "deco", "fretwork", "tic_tac_toe", "sudoku", "mosaic", "kite", "bowtie"] } },
               { "field": "stripes", "in": [2, 3, 4, 5, 6, 7, 8] }
             ]
           }
         ]
       }
     },
+    "seigaiha_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic Japanese concentric wave fans (2–6 arcs), Flame alternating mirrored S-arc flame scales, Fountain Art Deco staggered fans of radiating teardrop fronds (2–6 side pairs), or Plume staggered alternating mirrored S-curved flame plumes (2–6 wisps).",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/seigaiha.png" },
+        { "const": "flame", "title": "Flame", "x-solidcraft-swatch": "icons/seigaiha_flame.png" },
+        { "const": "fountain", "title": "Fountain", "x-solidcraft-swatch": "icons/seigaiha_fountain.png" },
+        { "const": "plume", "title": "Plume", "x-solidcraft-swatch": "icons/seigaiha_plume.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "seigaiha" }
+    },
     "rings": {
       "type": "integer",
       "title": "Wave arcs",
-      "description": "Number of concentric arcs in each Seigaiha fan.",
+      "description": "Number of concentric arcs in each Classic Seigaiha fan, symmetric side frond pairs in each Fountain fan, or parallel S-curved wisps in each Plume.",
       "default": 3,
       "minimum": 2,
       "maximum": 6,
-      "x-solidcraft-visible-when": { "field": "shape", "eq": "seigaiha" }
+      "x-solidcraft-defaults": [
+        {
+          "when": {
+            "all": [
+              { "field": "shape", "eq": "seigaiha" },
+              { "field": "seigaiha_style", "eq": "fountain" }
+            ]
+          },
+          "value": 4
+        },
+        {
+          "when": {
+            "all": [
+              { "field": "shape", "eq": "seigaiha" },
+              { "field": "seigaiha_style", "eq": "plume" }
+            ]
+          },
+          "value": 5
+        }
+      ],
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "seigaiha" },
+          { "field": "seigaiha_style", "in": ["classic", "fountain", "plume"] }
+        ]
+      }
     },
     "shippo_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic checkerboard overlapping circles (stars & petals), Double full-grid circles (diamonds, shields & spindles), or Interlocking woven triangular-lattice circles (3-arm stars & curved triangles).",
+      "description": "Classic checkerboard overlapping circles (stars & petals), Double full-grid circles (diamonds, shields & spindles), Interlocking woven triangular-lattice circles (3-arm stars & curved triangles), Jali Kagome overlapping circles (concave hexagons, pinched curved diamonds & three-lobe trefoils), or Swirl chiral 4-fold circles, tilted 4-pointed concave stars & S-shaped tangent-arc ribbons.",
       "default": "classic",
       "oneOf": [
         { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/shippo.png" },
         { "const": "double", "title": "Double", "x-solidcraft-swatch": "icons/shippo_double.png" },
-        { "const": "interlocking", "title": "Interlocking", "x-solidcraft-swatch": "icons/shippo_interlocking.png" }
+        { "const": "interlocking", "title": "Interlocking", "x-solidcraft-swatch": "icons/shippo_interlocking.png" },
+        { "const": "jali", "title": "Jali", "x-solidcraft-swatch": "icons/shippo_jali.png" },
+        { "const": "swirl", "title": "Swirl", "x-solidcraft-swatch": "icons/shippo_swirl.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "shippo" }
     },
     "ice_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic oblique ice-ray lattice or Orthogonal grid of interlocking L-shaped fretwork.",
+      "description": "Classic oblique ice-ray lattice, Orthogonal grid of interlocking L-shaped fretwork, or Mondrian recursive axis-aligned rectangular panel grid.",
       "default": "classic",
       "oneOf": [
         { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/ice_ray.png" },
-        { "const": "orthogonal", "title": "Orthogonal", "x-solidcraft-swatch": "icons/ice_ray_orthogonal.png" }
+        { "const": "orthogonal", "title": "Orthogonal", "x-solidcraft-swatch": "icons/ice_ray_orthogonal.png" },
+        { "const": "mondrian", "title": "Mondrian", "x-solidcraft-swatch": "icons/ice_ray_mondrian.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "ice_ray" }
     },
     "diamond_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic diamond grid, Interlaced double-bar lattice with diagonal crosses, Plaid multi-bar diamond grid, Pinwheel mirrored diagonal fretwork, Chevron alternating L-framed diamond lattice, or Bracketed diamond lattice framed by four corner chevrons.",
+      "description": "Classic diamond grid, Interlaced double-bar lattice with diagonal crosses, Plaid multi-bar diamond grid, Pinwheel mirrored diagonal fretwork, Chevron alternating L-framed diamond lattice, Bracketed diamond lattice framed by four corner chevrons, Weave 45° interlaced basketweave strips framing diamond openings, or Twill tall ±63° 3×3 rhombic twill weave pairing slender diamonds with four elongated parallelogram strips.",
       "default": "classic",
       "oneOf": [
         { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/diamond.png" },
@@ -263,34 +429,37 @@
         { "const": "plaid", "title": "Plaid", "x-solidcraft-swatch": "icons/diamond_plaid.png" },
         { "const": "pinwheel", "title": "Pinwheel", "x-solidcraft-swatch": "icons/diamond_pinwheel.png" },
         { "const": "chevron", "title": "Chevron", "x-solidcraft-swatch": "icons/diamond_chevron.png" },
-        { "const": "bracketed", "title": "Bracketed", "x-solidcraft-swatch": "icons/diamond_bracketed.png" }
+        { "const": "bracketed", "title": "Bracketed", "x-solidcraft-swatch": "icons/diamond_bracketed.png" },
+        { "const": "weave", "title": "Weave", "x-solidcraft-swatch": "icons/diamond_weave.png" },
+        { "const": "twill", "title": "Twill", "x-solidcraft-swatch": "icons/diamond_twill.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "diamond" }
     },
     "diamond_ratio": {
       "type": "number",
       "title": "Small ratio",
-      "description": "Balance between small diamonds / bracket arms and center / bowtie opening width (0.5 = balanced default).",
+      "description": "Balance between secondary strips / small diamonds / bracket arms and main diamond opening width (0.5 = balanced default).",
       "default": 0.5,
       "minimum": 0.15,
       "maximum": 0.85,
       "x-solidcraft-visible-when": {
         "all": [
           { "field": "shape", "eq": "diamond" },
-          { "field": "diamond_style", "in": ["interlaced", "chevron", "bracketed"] }
+          { "field": "diamond_style", "in": ["interlaced", "chevron", "bracketed", "weave", "twill"] }
         ]
       }
     },
     "triangle_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic isogrid equilateral triangles, Pinwheel 6-fold rotational chiral trapezoid pinwheel, Hex Split mirrored 60°/120° split-hexagon trapezoids, or Aperture three-blade shutter swirl around a central triangle.",
+      "description": "Classic isogrid equilateral triangles, Pinwheel 6-fold rotational chiral trapezoid pinwheel, Hex Split mirrored 60°/120° split-hexagon trapezoids, Aperture three-blade shutter swirl around a central triangle, or Swirl chiral 120°-arc wavy equilateral triangles meeting in 6-way vortices.",
       "default": "classic",
       "oneOf": [
         { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/triangle.png" },
         { "const": "pinwheel", "title": "Pinwheel", "x-solidcraft-swatch": "icons/triangle_pinwheel.png" },
         { "const": "hex_split", "title": "Hex Split", "x-solidcraft-swatch": "icons/triangle_hex_split.png" },
-        { "const": "aperture", "title": "Aperture", "x-solidcraft-swatch": "icons/triangle_aperture.png" }
+        { "const": "aperture", "title": "Aperture", "x-solidcraft-swatch": "icons/triangle_aperture.png" },
+        { "const": "swirl", "title": "Swirl", "x-solidcraft-swatch": "icons/triangle_swirl.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "triangle" }
     },
@@ -308,6 +477,58 @@
         ]
       }
     },
+    "kagome_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic trihexagonal (3.6.3.6) weave of hexagons and triangles, Aperture six-blade chiral parallelogram swirl framing regular hexagons, Pinwheel chiral shifted Kagome with enlarged interlocking triangles forming T-junctions around regular hexagons, Star hexagram-and-hexagon lattice, or Shutter hex-framed six-blade camera iris around a central hexagon.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/kagome.png" },
+        { "const": "aperture", "title": "Aperture", "x-solidcraft-swatch": "icons/kagome_aperture.png" },
+        { "const": "pinwheel", "title": "Pinwheel", "x-solidcraft-swatch": "icons/kagome_pinwheel.png" },
+        { "const": "star", "title": "Star", "x-solidcraft-swatch": "icons/kagome_star.png" },
+        { "const": "shutter", "title": "Shutter", "x-solidcraft-swatch": "icons/kagome_shutter.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "kagome" }
+    },
+    "kagome_ratio": {
+      "type": "number",
+      "title": "Center ratio",
+      "description": "Balance between center hexagon opening and surrounding blade / triangle size (0.5 = balanced default).",
+      "default": 0.5,
+      "minimum": 0.15,
+      "maximum": 0.85,
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "kagome" },
+          { "field": "kagome_style", "in": ["aperture", "pinwheel", "shutter"] }
+        ]
+      }
+    },
+    "kumiko_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic Asanoha hemp-leaf star lattice, or Crystal dual-scale honeycomb overlay of 6-triangle star rosettes framed by symmetric pentagon facets.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/kumiko.png" },
+        { "const": "crystal", "title": "Crystal", "x-solidcraft-swatch": "icons/kumiko_crystal.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "kumiko" }
+    },
+    "y_chevron_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic tri-axial nested Y-chevron (Bishamon-kikko) weave, Pinwheel Arabian 3-blade hooked-chevron truss around central triangles, Star Arabian 6-pointed star & Z-meander lattice, or Arrow 4-way interlocking 15° T-arrow tessellation.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/y_chevron.png" },
+        { "const": "pinwheel", "title": "Pinwheel", "x-solidcraft-swatch": "icons/y_chevron_pinwheel.png" },
+        { "const": "star", "title": "Star", "x-solidcraft-swatch": "icons/y_chevron_star.png" },
+        { "const": "arrow", "title": "Arrow", "x-solidcraft-swatch": "icons/y_chevron_arrow.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "y_chevron" }
+    },
     "voronoi_style": {
       "type": "string",
       "title": "Style",
@@ -324,19 +545,32 @@
     "concentric_style": {
       "type": "string",
       "title": "Style",
-      "description": "Classic outward circular rings, Spider Web with inward-curving scalloped arcs, or Wormhole 3D perspective gravity-well funnel with uniform Web ribs and 4-arc smooth openings.",
+      "description": "Classic outward circular rings, Spider Web with inward-curving scalloped arcs, Wormhole 3D perspective gravity-well funnel with uniform Web ribs and 4-arc smooth openings, or Twisted concentric pursuit polygons (default 4 spokes = twisted squares) spiraling inward with exact uniform Web ribs.",
       "default": "classic",
       "oneOf": [
         { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/concentric.png" },
         { "const": "spider_web", "title": "Spider Web", "x-solidcraft-swatch": "icons/concentric_spider_web.png" },
-        { "const": "wormhole", "title": "Wormhole", "x-solidcraft-swatch": "icons/concentric_wormhole.png" }
+        { "const": "wormhole", "title": "Wormhole", "x-solidcraft-swatch": "icons/concentric_wormhole.png" },
+        { "const": "twisted", "title": "Twisted", "x-solidcraft-swatch": "icons/concentric_twisted.png" }
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "concentric" }
+    },
+    "leaf_vein_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic rooted botanical leaf venation, Foliage overlapping veined leaves with bolder rims/midribs and arched lateral veins, or Palm 3-way 120° radiating fan-palm fronds with crescent eye hubs.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/leaf_vein.png" },
+        { "const": "foliage", "title": "Foliage", "x-solidcraft-swatch": "icons/leaf_vein_foliage.png" },
+        { "const": "palm", "title": "Palm", "x-solidcraft-swatch": "icons/leaf_vein_palm.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "leaf_vein" }
     },
     "stripes": {
       "type": "integer",
       "title": "Stripes",
-      "description": "Number of parallel stripes per face/tile (1 = solid cell for square/cube/ice ray, 2–8 = hatched cells; for Plaid diamond, 1–8 = narrow stripes per diagonal band).",
+      "description": "Number of parallel stripes per face/tile (1 = solid cell for square/cube/ice ray, 2–8 = hatched cells; for Deco square, 2–8 = nested square layers; for Plaid diamond, 1–8 = narrow stripes per diagonal band).",
       "default": 1,
       "minimum": 1,
       "maximum": 8,
@@ -352,10 +586,29 @@
         },
         {
           "when": {
+            "all": [
+              { "field": "shape", "eq": "square" },
+              { "field": "square_style", "eq": "deco" }
+            ]
+          },
+          "value": 4
+        },
+        {
+          "when": {
             "not": {
-              "all": [
-                { "field": "shape", "eq": "diamond" },
-                { "field": "diamond_style", "eq": "plaid" }
+              "any": [
+                {
+                  "all": [
+                    { "field": "shape", "eq": "diamond" },
+                    { "field": "diamond_style", "eq": "plaid" }
+                  ]
+                },
+                {
+                  "all": [
+                    { "field": "shape", "eq": "square" },
+                    { "field": "square_style", "eq": "deco" }
+                  ]
+                }
               ]
             }
           },
@@ -364,7 +617,13 @@
       ],
       "x-solidcraft-visible-when": {
         "any": [
-          { "field": "shape", "in": ["isometric_cube", "square"] },
+          { "field": "shape", "eq": "isometric_cube" },
+          {
+            "all": [
+              { "field": "shape", "eq": "square" },
+              { "not": { "field": "square_style", "in": ["pinwheel", "lattice", "tumbled", "fretwork", "tic_tac_toe", "sudoku", "mosaic", "kite", "bowtie"] } }
+            ]
+          },
           {
             "all": [
               { "field": "shape", "eq": "diamond" },
@@ -374,7 +633,7 @@
           {
             "all": [
               { "field": "shape", "eq": "ice_ray" },
-              { "not": { "field": "ice_style", "eq": "orthogonal" } }
+              { "field": "ice_style", "eq": "classic" }
             ]
           }
         ]
@@ -388,7 +647,19 @@
       "maximum": 1000000,
       "x-solidcraft-visible-when": {
         "any": [
-          { "field": "shape", "in": ["voronoi", "ice_ray", "leaf_vein"] },
+          { "field": "shape", "in": ["voronoi", "ice_ray"] },
+          {
+            "all": [
+              { "field": "shape", "eq": "leaf_vein" },
+              { "not": { "field": "leaf_vein_style", "eq": "palm" } }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "square" },
+              { "field": "square_style", "in": ["tic_tac_toe", "sudoku"] }
+            ]
+          },
           {
             "all": [
               { "field": "dot_grid", "eq": "packed" },
@@ -405,12 +676,22 @@
       "default": 0.7,
       "minimum": 0,
       "maximum": 1,
-      "x-solidcraft-visible-when": { "field": "shape", "in": ["voronoi", "ice_ray", "leaf_vein"] }
+      "x-solidcraft-visible-when": {
+        "any": [
+          { "field": "shape", "in": ["voronoi", "ice_ray"] },
+          {
+            "all": [
+              { "field": "shape", "eq": "leaf_vein" },
+              { "not": { "field": "leaf_vein_style", "eq": "palm" } }
+            ]
+          }
+        ]
+      }
     },
     "spokes": {
       "type": "integer",
       "title": "Spokes",
-      "description": "Number of straight supports extending outward from the center.",
+      "description": "Number of straight supports extending outward from the center (or polygon sides for Twisted, default 4 = squares).",
       "default": 8,
       "minimum": 1,
       "maximum": 32,
@@ -426,10 +707,19 @@
         },
         {
           "when": {
+            "all": [
+              { "field": "shape", "eq": "concentric" },
+              { "field": "concentric_style", "eq": "twisted" }
+            ]
+          },
+          "value": 4
+        },
+        {
+          "when": {
             "not": {
               "all": [
                 { "field": "shape", "eq": "concentric" },
-                { "field": "concentric_style", "eq": "wormhole" }
+                { "field": "concentric_style", "in": ["wormhole", "twisted"] }
               ]
             }
           },
@@ -466,6 +756,10 @@
       "minimum": 0.4,
       "maximum": 500,
       "unit": "mm",
+      "x-solidcraft-defaults": [
+        { "when": { "field": "shape", "eq": "stripe" }, "value": 1.5 },
+        { "when": { "not": { "field": "shape", "eq": "stripe" } }, "value": 6 }
+      ],
       "x-solidcraft-visible-when": {
         "field": "shape",
         "in": [
@@ -476,7 +770,7 @@
           "circle",
           "slot",
           "stripe",
-          "quatrefoil",
+          "clover",
           "seigaiha",
           "shippo",
           "kumiko",
@@ -507,8 +801,8 @@
                   { "field": "shape", "in": ["polygon", "circle"] },
                   {
                     "all": [
-                      { "field": "shape", "eq": "quatrefoil" },
-                      { "not": { "field": "quatrefoil_style", "eq": "lattice" } }
+                      { "field": "shape", "eq": "clover" },
+                      { "not": { "field": "clover_style", "in": ["lattice", "petal", "blossom", "moroccan", "rosette"] } }
                     ]
                   }
                 ]
@@ -555,7 +849,6 @@
             "in": [
               "polygon",
               "diamond",
-              "triangle",
               "kumiko",
               "kagome",
               "isometric_cube",
@@ -566,13 +859,51 @@
           },
           {
             "all": [
+              { "field": "shape", "eq": "triangle" },
+              { "not": { "field": "triangle_style", "eq": "swirl" } }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "concentric" },
+              { "field": "concentric_style", "eq": "twisted" }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "square" },
+              { "field": "square_style", "in": ["pinwheel", "lattice", "tumbled", "deco", "fretwork", "tic_tac_toe", "sudoku", "mosaic", "kite", "bowtie"] }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "stripe" },
+              { "field": "stripe_style", "eq": "chevron" }
+            ]
+          },
+          {
+            "all": [
               { "field": "shape", "eq": "square" },
               { "not": { "field": "stripes", "in": [2, 3, 4, 5, 6, 7, 8] } }
             ]
           },
           {
             "all": [
-              { "field": "shape", "in": ["slot", "stripe", "square"] },
+              { "field": "shape", "eq": "square" },
+              { "field": "end_style", "eq": "square" }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "slot" },
+              { "not": { "field": "slot_layout", "in": ["weave", "lattice"] } },
+              { "field": "end_style", "eq": "square" }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "stripe" },
+              { "not": { "field": "stripe_style", "in": ["chevron", "wave", "wave_alt"] } },
               { "field": "end_style", "eq": "square" }
             ]
           }
@@ -594,7 +925,6 @@
             "in": [
               "polygon",
               "diamond",
-              "triangle",
               "kumiko",
               "kagome",
               "isometric_cube",
@@ -606,13 +936,51 @@
           },
           {
             "all": [
+              { "field": "shape", "eq": "triangle" },
+              { "not": { "field": "triangle_style", "eq": "swirl" } }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "concentric" },
+              { "field": "concentric_style", "eq": "twisted" }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "square" },
+              { "field": "square_style", "in": ["pinwheel", "lattice", "tumbled", "deco", "fretwork", "tic_tac_toe", "sudoku", "mosaic", "kite", "bowtie"] }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "stripe" },
+              { "field": "stripe_style", "eq": "chevron" }
+            ]
+          },
+          {
+            "all": [
               { "field": "shape", "eq": "square" },
               { "not": { "field": "stripes", "in": [2, 3, 4, 5, 6, 7, 8] } }
             ]
           },
           {
             "all": [
-              { "field": "shape", "in": ["slot", "stripe", "square"] },
+              { "field": "shape", "eq": "square" },
+              { "field": "end_style", "eq": "square" }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "slot" },
+              { "not": { "field": "slot_layout", "in": ["weave", "lattice"] } },
+              { "field": "end_style", "eq": "square" }
+            ]
+          },
+          {
+            "all": [
+              { "field": "shape", "eq": "stripe" },
+              { "not": { "field": "stripe_style", "in": ["chevron", "wave", "wave_alt"] } },
               { "field": "end_style", "eq": "square" }
             ]
           }
@@ -702,32 +1070,33 @@
           {
             "all": [
               { "field": "shape", "eq": "slot" },
-              { "not": { "field": "slot_layout", "eq": "gradient" } }
+              { "not": { "field": "slot_layout", "in": ["gradient", "weave", "lattice"] } }
             ]
           },
           {
             "all": [
-              { "field": "shape", "eq": "quatrefoil" },
-              { "not": { "field": "quatrefoil_style", "eq": "lattice" } },
+              { "field": "shape", "eq": "clover" },
+              { "not": { "field": "clover_style", "in": ["lattice", "petal", "blossom", "moroccan", "rosette"] } },
               { "not": { "field": "dot_grid", "eq": "gradient" } }
             ]
           },
           {
             "all": [
               { "field": "shape", "eq": "triangle" },
-              { "not": { "field": "triangle_style", "in": ["pinwheel", "hex_split", "aperture"] } }
+              { "not": { "field": "triangle_style", "in": ["pinwheel", "hex_split", "aperture", "swirl"] } }
             ]
           },
           {
             "all": [
               { "field": "shape", "eq": "square" },
+              { "not": { "field": "square_style", "in": ["pinwheel", "lattice", "tumbled", "deco", "fretwork", "tic_tac_toe", "sudoku", "mosaic", "kite", "bowtie"] } },
               { "not": { "field": "stripes", "in": [2, 3, 4, 5, 6, 7, 8] } }
             ]
           },
           {
             "all": [
               { "field": "shape", "eq": "diamond" },
-              { "not": { "field": "diamond_style", "in": ["interlaced", "plaid", "pinwheel", "chevron", "bracketed"] } }
+              { "not": { "field": "diamond_style", "in": ["interlaced", "plaid", "pinwheel", "chevron", "bracketed", "weave", "twill"] } }
             ]
           },
           {
@@ -749,8 +1118,8 @@
                   },
                   {
                     "all": [
-                      { "field": "shape", "eq": "quatrefoil" },
-                      { "not": { "field": "quatrefoil_style", "eq": "lattice" } },
+                      { "field": "shape", "eq": "clover" },
+                      { "not": { "field": "clover_style", "in": ["lattice", "petal", "blossom", "moroccan", "rosette"] } },
                       { "field": "dot_grid", "eq": "gradient" }
                     ]
                   }
@@ -765,7 +1134,7 @@
       "type": "boolean",
       "title": "Seamless across bends",
       "description": "Unwrap adjacent flat, chamfered, and filleted faces sharing parallel edges into one continuous pattern with no border seam between them.",
-      "default": false
+      "default": true
     },
     "region_profiles": {
       "type": "array",
@@ -827,7 +1196,7 @@
               "concentric",
               "slot",
               "stripe",
-              "quatrefoil",
+              "clover",
               "seigaiha",
               "shippo",
               "kumiko",
@@ -885,6 +1254,7 @@
       "solid.emboss",
       "solid.extrude",
       "solid.pattern.circular",
+      "solid.revolve",
       "storage.get",
       "storage.set",
       "timeline.delete",
@@ -921,14 +1291,20 @@
               "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
             },
             "shape": { "$ref": "#/$defs/shape" },
-            "quatrefoil_style": { "$ref": "#/$defs/quatrefoil_style" },
+            "square_style": { "$ref": "#/$defs/square_style" },
+            "square_ratio": { "$ref": "#/$defs/square_ratio" },
+            "empty_ratio": { "$ref": "#/$defs/empty_ratio" },
+            "clover_style": { "$ref": "#/$defs/clover_style" },
             "dot_grid": { "$ref": "#/$defs/dot_grid" },
             "slot_layout": { "$ref": "#/$defs/slot_layout" },
             "gap_holes": { "$ref": "#/$defs/gap_holes" },
             "gradient_dir": { "$ref": "#/$defs/gradient_dir" },
             "sides": { "$ref": "#/$defs/sides" },
+            "stripe_style": { "$ref": "#/$defs/stripe_style" },
             "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
+            "wave_amplitude": { "$ref": "#/$defs/wave_amplitude" },
             "end_style": { "$ref": "#/$defs/end_style" },
+            "seigaiha_style": { "$ref": "#/$defs/seigaiha_style" },
             "rings": { "$ref": "#/$defs/rings" },
             "shippo_style": { "$ref": "#/$defs/shippo_style" },
             "ice_style": { "$ref": "#/$defs/ice_style" },
@@ -936,8 +1312,13 @@
             "diamond_ratio": { "$ref": "#/$defs/diamond_ratio" },
             "triangle_style": { "$ref": "#/$defs/triangle_style" },
             "triangle_ratio": { "$ref": "#/$defs/triangle_ratio" },
+            "kagome_style": { "$ref": "#/$defs/kagome_style" },
+            "kagome_ratio": { "$ref": "#/$defs/kagome_ratio" },
+            "kumiko_style": { "$ref": "#/$defs/kumiko_style" },
+            "y_chevron_style": { "$ref": "#/$defs/y_chevron_style" },
             "voronoi_style": { "$ref": "#/$defs/voronoi_style" },
             "concentric_style": { "$ref": "#/$defs/concentric_style" },
+            "leaf_vein_style": { "$ref": "#/$defs/leaf_vein_style" },
             "stripes": { "$ref": "#/$defs/stripes" },
             "seed": { "$ref": "#/$defs/seed" },
             "irregularity": { "$ref": "#/$defs/irregularity" },
@@ -1003,14 +1384,20 @@
               "x-solidcraft-selection": { "version": 1, "accept": ["face"] }
             },
             "shape": { "$ref": "#/$defs/shape" },
-            "quatrefoil_style": { "$ref": "#/$defs/quatrefoil_style" },
+            "square_style": { "$ref": "#/$defs/square_style" },
+            "square_ratio": { "$ref": "#/$defs/square_ratio" },
+            "empty_ratio": { "$ref": "#/$defs/empty_ratio" },
+            "clover_style": { "$ref": "#/$defs/clover_style" },
             "dot_grid": { "$ref": "#/$defs/dot_grid" },
             "slot_layout": { "$ref": "#/$defs/slot_layout" },
             "gap_holes": { "$ref": "#/$defs/gap_holes" },
             "gradient_dir": { "$ref": "#/$defs/gradient_dir" },
             "sides": { "$ref": "#/$defs/sides" },
+            "stripe_style": { "$ref": "#/$defs/stripe_style" },
             "slot_ratio": { "$ref": "#/$defs/slot_ratio" },
+            "wave_amplitude": { "$ref": "#/$defs/wave_amplitude" },
             "end_style": { "$ref": "#/$defs/end_style" },
+            "seigaiha_style": { "$ref": "#/$defs/seigaiha_style" },
             "rings": { "$ref": "#/$defs/rings" },
             "shippo_style": { "$ref": "#/$defs/shippo_style" },
             "ice_style": { "$ref": "#/$defs/ice_style" },
@@ -1018,8 +1405,13 @@
             "diamond_ratio": { "$ref": "#/$defs/diamond_ratio" },
             "triangle_style": { "$ref": "#/$defs/triangle_style" },
             "triangle_ratio": { "$ref": "#/$defs/triangle_ratio" },
+            "kagome_style": { "$ref": "#/$defs/kagome_style" },
+            "kagome_ratio": { "$ref": "#/$defs/kagome_ratio" },
+            "kumiko_style": { "$ref": "#/$defs/kumiko_style" },
+            "y_chevron_style": { "$ref": "#/$defs/y_chevron_style" },
             "voronoi_style": { "$ref": "#/$defs/voronoi_style" },
             "concentric_style": { "$ref": "#/$defs/concentric_style" },
+            "leaf_vein_style": { "$ref": "#/$defs/leaf_vein_style" },
             "stripes": { "$ref": "#/$defs/stripes" },
             "seed": { "$ref": "#/$defs/seed" },
             "irregularity": { "$ref": "#/$defs/irregularity" },

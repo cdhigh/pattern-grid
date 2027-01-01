@@ -55,6 +55,9 @@ pub(crate) fn make_stripe(
 }
 
 pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
+    if spec.is_wave_stripe() {
+        return super::wave::generate(domain, spec, margin);
+    }
     let width_dom = domain.u_max - domain.u_min;
     let height_dom = domain.v_max - domain.v_min;
     if width_dom <= 1e-6 || height_dom <= 1e-6 {
@@ -66,8 +69,12 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
         return vec![];
     }
     let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
-    let aligned = |period: f64| (spec.angle_deg % period + period) % period < 0.5;
-    let aligned_v = aligned(180.);
+    let aligned_to = |target: f64, period: f64| {
+        let d = (spec.angle_deg - target).rem_euclid(period);
+        d < 0.5 || period - d < 0.5
+    };
+    let aligned_v = aligned_to(0., 180.);
+    let aligned_h = aligned_to(90., 180.);
     let seamless = wrap.is_some() && spec.seamless_wrap && aligned_v;
 
     if seamless {
@@ -93,6 +100,57 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
             if let Some(cell) = make_stripe([u, mid_v], stripe_width, len, 0., spec.stripe_end) {
                 cells.push(cell);
             }
+        }
+        return cells;
+    }
+
+    if let Some(wrap_width) = wrap
+        && spec.seamless_wrap
+        && aligned_h
+    {
+        // Quantize the left endpoint to 1e-6 so (x_hi - x_lo) stays within 0.5e-6 of
+        // TAU * r after DXF emission, triggering SolidCraft's exact analytical full-turn
+        // ring emboss (`emboss_full_bands`).
+        let x_lo = (-(wrap_width * 0.5) * 1e6).round() / 1e6;
+        let x_hi = x_lo + wrap_width;
+        let hw = size * 0.5;
+        let eff_margin = margin.max(0.05);
+        let v_lo = domain.v_min + eff_margin;
+        let v_hi = domain.v_max - eff_margin;
+        let span_v = (v_hi - v_lo).max(0.);
+        if span_v < size - 1e-6 {
+            return vec![];
+        }
+        let origin_v = spec
+            .anchor_uv
+            .map(|a| a[1])
+            .unwrap_or((domain.v_min + domain.v_max) * 0.5);
+        let phase_v = if spec.anchor_uv.is_some() {
+            0.
+        } else {
+            phase(span_v, hw, pitch)
+        };
+        let a_lo = v_lo + hw - 1e-6;
+        let a_hi = v_hi - hw + 1e-6;
+        let row_min = ((a_lo - origin_v - phase_v) / pitch).floor() as i32 - 1;
+        let row_max = ((a_hi - origin_v - phase_v) / pitch).ceil() as i32 + 1;
+        let mut cells = Vec::new();
+        for row in row_min..=row_max {
+            let v = origin_v + row as f64 * pitch + phase_v;
+            if v < a_lo || v > a_hi {
+                continue;
+            }
+            let vertices = vec![
+                [x_lo, v - hw],
+                [x_hi, v - hw],
+                [x_hi, v + hw],
+                [x_lo, v + hw],
+            ];
+            let mut cell = free_poly(vertices, size);
+            cell.center = [0.5 * (x_lo + x_hi), v];
+            cell.sides = 4;
+            cell.angle_deg = 90.;
+            cells.push(cell);
         }
         return cells;
     }
@@ -169,6 +227,9 @@ pub(super) fn clip(
     margin: f64,
     skip_x: bool,
 ) -> Vec<CellCandidate> {
+    if spec.is_wave_stripe() {
+        return super::wave::clip(candidates, outer, holes, spec, margin, skip_x);
+    }
     if candidates.is_empty() || outer.len() < 3 {
         return candidates;
     }

@@ -19,7 +19,7 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
     let r_cell = proto.outer_radius;
     let c = (2. * r_cell + spec.web) / MIN_SPACING;
     let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
-    let partial = spec.clip != CellClip::Whole && spec.shape != CellShape::Quatrefoil;
+    let partial = spec.clip != CellClip::Whole && spec.shape != CellShape::Clover;
     let pad = if partial { -r_cell } else { r_cell };
     let u_lo = if let Some(w) = wrap {
         -w * 0.5 + r_cell + spec.web * 0.5

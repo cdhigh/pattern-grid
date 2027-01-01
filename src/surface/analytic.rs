@@ -31,13 +31,15 @@ pub(super) fn procedural(s: &GridSpec) -> bool {
         || s.is_gradient()
         || s.is_packed()
         || s.is_striped_square()
+        || s.is_styled_square()
         || s.is_interlaced_diamond()
         || s.is_plaid_diamond()
         || s.is_pinwheel_diamond()
         || s.is_chevron_diamond()
         || s.is_bracketed_diamond()
+        || s.is_weave_diamond()
         || s.is_styled_triangle()
-        || s.is_lattice_quatrefoil()
+        || s.is_styled_clover()
         || s.has_circle_gaps()
         || matches!(
             s.shape,
@@ -311,7 +313,7 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
     } else {
         (r - (r * 0.25).min(1.)).max(0.2)
     };
-    let plane = Plane::rounded(add3(o, scale3(rad, plane_r)), tan, axis);
+    let mut plane = Plane::rounded(add3(o, scale3(rad, plane_r)), tan, axis);
     let seed_plane = if let Some((co_o, co_axis, co_rad, co_tan, _)) = coaxial {
         Plane::rounded(add3(co_o, scale3(co_rad, plane_r)), co_tan, co_axis)
     } else {
@@ -376,6 +378,28 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
             }
         }
     }
+    let aligned_h = {
+        let d = (spec.angle_deg - 90.).rem_euclid(180.);
+        d < 0.5 || 180. - d < 0.5
+    };
+    let full_turn_bands = full
+        && !p.straight
+        && spec.is_classic_stripe()
+        && spec.seamless_wrap
+        && aligned_h
+        && keepout_holes.is_empty()
+        && hollow_keepouts.is_empty()
+        && ctx.refs.regions.is_empty();
+    if full_turn_bands {
+        // Place the sketch plane strictly tangent to the cylinder (unrounded origin) so
+        // SolidCraft's `infer_cylinder_emboss` routes full-circumference horizontal stripes
+        // into exact analytical annular rings/grooves (`emboss_full_bands`).
+        plane = Plane {
+            origin: add3(o, scale3(rad, r)),
+            x_dir: tan,
+            y_dir: axis,
+        };
+    }
     let Domain2D {
         u_min: a,
         u_max: b,
@@ -436,7 +460,7 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
         })
         .fold(0_f64, f64::max);
     let mut max_emboss_depth = (r * 0.8 - 0.15).max(0.1);
-    if convex != p.raised && max_half_u > 0. {
+    if !full_turn_bands && convex != p.raised && max_half_u > 0. {
         max_emboss_depth = max_emboss_depth.min((r - max_half_u - 0.25).max(0.1));
     }
     Ok(Plan {
@@ -444,12 +468,130 @@ pub(super) fn cylinder(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<P
         kind: Kind::Cylinder,
         domain,
         wrap_width,
+        full_turn_bands,
         max_emboss_depth: Some(max_emboss_depth),
         extrude_sweep_distance: r * 2.2,
         face_pick_point,
         cells,
+        cyl_meta: Some(CylEmbossMeta {
+            origin: o,
+            axis,
+            radial: rad,
+            tangent: tan,
+            radius: r,
+            convex,
+            full,
+        }),
         ..Default::default()
     })
+}
+
+/// When any cylinder emboss cell spans too wide a circumferential arc for
+/// SolidCraft's per-profile tangent-plane projection, split wide cells into
+/// two disjoint emboss batches with exact `sin` pre-compensation and place
+/// `face_pick_point` on an untouched part of the wall so both emboss passes
+/// resolve cleanly.
+pub(super) fn split_wide_cylinder_emboss(plan: &mut Plan, p: &Params) {
+    let Some(meta) = plan.cyl_meta else {
+        return;
+    };
+    let r = meta.radius;
+    let Some((batch1, batch2)) = crate::cells::split_wide_for_cylinder(&plan.cells, r) else {
+        return;
+    };
+    let surface = |[u, v]: Vec2| {
+        add3(
+            add3(meta.origin, scale3(meta.axis, v)),
+            scale3(turn(meta.radial, meta.tangent, u / r), r),
+        )
+    };
+    let point_clearance = |pt: Vec2, batch: &[CellCandidate]| -> f64 {
+        let mut best = f64::INFINITY;
+        for c in batch {
+            if !c.vertices.is_empty() {
+                if point_in_poly2(&c.vertices, pt) {
+                    return -1.;
+                }
+                best = best.min(dist_to_poly_edges2(&c.vertices, pt));
+            } else {
+                let d = len2(sub2(pt, c.center)) - c.outer_radius;
+                if d <= 0. {
+                    return -1.;
+                }
+                best = best.min(d);
+            }
+        }
+        best
+    };
+    let d = plan.domain;
+    let lo = d.v_min;
+    let hi = d.v_max;
+    let mut best_uv = None;
+    let mut best_clear = 0.;
+    if meta.full && p.margin >= 0.25 && hi - lo > 0.5 {
+        let v_bot = lo + (p.margin * 0.5).min((hi - lo) * 0.15);
+        let c_bot = point_clearance([0., v_bot], &batch1);
+        if c_bot > 0.15 {
+            best_uv = Some([0., v_bot]);
+            best_clear = c_bot;
+        }
+    }
+    if best_uv.is_none() {
+        let u_pad = ((d.u_max - d.u_min) * 0.05).min(0.5);
+        let v_pad = ((hi - lo) * 0.05).min(0.5);
+        let u0 = d.u_min + u_pad;
+        let u1 = d.u_max - u_pad;
+        let v0 = lo + v_pad;
+        let v1 = hi - v_pad;
+        for iv in 0..=8 {
+            let v = v0 + (v1 - v0) * (iv as f64 / 8.);
+            for iu in 0..=8 {
+                let u = u0 + (u1 - u0) * (iu as f64 / 8.);
+                let c = point_clearance([u, v], &batch1);
+                if c > best_clear {
+                    best_clear = c;
+                    best_uv = Some([u, v]);
+                }
+            }
+        }
+    }
+    if let Some(uv) = best_uv {
+        plan.face_pick_point = round3(surface(uv));
+    }
+
+    let max_half_u = batch1
+        .iter()
+        .chain(&batch2)
+        .map(|c| {
+            let pts = c.check_points();
+            if pts.is_empty() {
+                c.outer_radius
+            } else {
+                let (lo_u, hi_u) = bounds(pts.iter().map(|pt| pt[0]));
+                (c.center[0] - lo_u).max(hi_u - c.center[0])
+            }
+        })
+        .fold(0_f64, f64::max);
+    let mut max_emboss_depth = (r * 0.8 - 0.15).max(0.1);
+    if meta.convex != p.raised && max_half_u > 0. {
+        max_emboss_depth = max_emboss_depth.min((r - max_half_u - 0.25).max(0.1));
+    }
+    plan.max_emboss_depth = Some(max_emboss_depth);
+    plan.cells.clear();
+    plan.ops = Some(vec![
+        RingOp {
+            plane: plan.plane,
+            cells: batch1,
+            emboss: true,
+            ..Default::default()
+        },
+        RingOp {
+            plane: plan.plane,
+            cells: batch2,
+            emboss: true,
+            ..Default::default()
+        },
+    ]);
 }
 
 pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan> {
@@ -589,7 +731,105 @@ pub(super) fn cone(ctx: &mut Context, i: &FaceInput, p: &Params) -> Result<Plan>
     };
     let depth = if convex != p.raised { p.depth } else { 0. };
     let cap = p.multi_cap();
-    if spec.shape == CellShape::Stripe && (spec.angle_deg % 180. + 180.) % 180. < 0.5 {
+    let aligned_h = {
+        let d = (spec.angle_deg - 90.).rem_euclid(180.);
+        d < 0.5 || 180. - d < 0.5
+    };
+    if full
+        && spec.is_classic_stripe()
+        && spec.seamless_wrap
+        && aligned_h
+        && ctx.refs.keepouts.is_empty()
+        && ctx.refs.regions.is_empty()
+    {
+        // Full 360-degree circumferential rings/grooves on a complete cone via one meridian
+        // sketch + `solid.revolve`: exact conical/planar geometry with uniform slant pitch
+        // `size + web` and constant normal depth `p.depth`.
+        let eff_margin = p.margin.max(0.05);
+        let s_lo_wall = lo / cos.max(0.1);
+        let s_hi_wall = hi / cos.max(0.1);
+        let hw = spec.size * 0.5;
+        let pitch = spec.size + spec.web;
+        let overlap = (p.depth * 0.25).clamp(0.15, 1.5);
+        // Right-handed meridian basis on `Plane { origin: apex, x_dir: rad, y_dir: axis }`:
+        // `e1 = (+cos, -sin)` (normal pointing away from axis), `e2 = (+sin, +cos)` (slant).
+        let (e1_lo, e1_hi) = if convex {
+            if p.raised {
+                (-overlap, p.depth)
+            } else {
+                (-p.depth, overlap)
+            }
+        } else if p.raised {
+            (-p.depth, overlap)
+        } else {
+            (-overlap, p.depth)
+        };
+        // Keep every revolved vertex strictly clear of the revolve axis (x >= 0.25 mm).
+        let s_min_axis = hw + (0.25 - e1_lo * cos).max(0.) / sin.max(1e-4);
+        let s_lo = (s_lo_wall + eff_margin).max(s_min_axis - hw);
+        let s_hi = s_hi_wall - eff_margin;
+        let span_s = (s_hi - s_lo).max(0.);
+        if span_s >= spec.size - 1e-6 && pitch > 1e-6 {
+            let n_fit = (((span_s - 2. * hw) / pitch).floor().max(0.) as i32) + 1;
+            let phase_s = if n_fit % 2 == 0 { 0.5 * pitch } else { 0. };
+            let s_mid = 0.5 * (s_lo + s_hi);
+            let a_lo = s_lo + hw - 1e-6;
+            let a_hi = s_hi - hw + 1e-6;
+            let row_min = ((a_lo - s_mid - phase_s) / pitch).floor() as i32 - 1;
+            let row_max = ((a_hi - s_mid - phase_s) / pitch).ceil() as i32 + 1;
+            let pt = |a: f64, b: f64| [a * cos + b * sin, -a * sin + b * cos];
+            let mut ring_cells = Vec::new();
+            let mut surface_area = 0.0;
+            for row in row_min..=row_max {
+                if ring_cells.len() >= cap {
+                    break;
+                }
+                let s = s_mid + row as f64 * pitch + phase_s;
+                if s < a_lo || s > a_hi {
+                    continue;
+                }
+                let verts = vec![
+                    pt(e1_lo, s - hw),
+                    pt(e1_hi, s - hw),
+                    pt(e1_hi, s + hw),
+                    pt(e1_lo, s + hw),
+                ];
+                if verts.iter().any(|&[x, _]| x < 0.2) {
+                    continue;
+                }
+                let center = pt(0.5 * (e1_lo + e1_hi), s);
+                ring_cells.push(CellCandidate {
+                    kind: CellKind::FreePoly,
+                    center,
+                    diameter: spec.size,
+                    sides: 4,
+                    outer_radius: (0.5 * (e1_hi - e1_lo)).hypot(hw),
+                    vertices: verts,
+                    ..Default::default()
+                });
+                surface_area += TAU * (s * sin) * spec.size;
+            }
+            if !ring_cells.is_empty() {
+                ops.push(RingOp {
+                    plane: Plane {
+                        origin: apex,
+                        x_dir: rad,
+                        y_dir: axis,
+                    },
+                    cells: ring_cells,
+                    revolve: Some(RevolveOp {
+                        origin: apex,
+                        dir: axis,
+                        angle_deg: 360.,
+                        surface_area,
+                    }),
+                    ..Default::default()
+                });
+            }
+        }
+        return Ok(plan);
+    }
+    if spec.is_classic_stripe() && (spec.angle_deg % 180. + 180.) % 180. < 0.5 {
         let v_lo_margin = -half_h + p.margin;
         let v_hi = half_h - p.margin;
         let min_len = if spec.stripe_end == StripeEnd::Rounded {

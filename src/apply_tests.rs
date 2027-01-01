@@ -442,15 +442,23 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     }
     for field in [
         "shape",
-        "quatrefoil_style",
+        "square_style",
+        "stripe_style",
+        "clover_style",
         "dot_grid",
         "slot_layout",
         "gap_holes",
+        "seigaiha_style",
         "shippo_style",
         "ice_style",
         "diamond_style",
+        "triangle_style",
+        "kagome_style",
+        "kumiko_style",
+        "y_chevron_style",
         "voronoi_style",
         "concentric_style",
+        "leaf_vein_style",
     ] {
         for item in defs[field]["oneOf"].as_array().unwrap() {
             let rel = item["x-solidcraft-swatch"]
@@ -495,12 +503,125 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     )
     .unwrap();
     assert_eq!(seigaiha.grid.clip, crate::cells::CellClip::Snap);
+    assert_eq!(
+        seigaiha.grid.seigaiha_style,
+        crate::cells::SeigaihaStyle::Classic
+    );
+    assert_eq!(
+        seigaiha.to_form_map().get("seigaiha_style"),
+        Some(&json!("classic"))
+    );
+    assert_eq!(seigaiha.to_form_map().get("rings"), Some(&json!(3)));
+    let seigaiha_flame = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"seigaiha","seigaiha_style":"flame"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        seigaiha_flame.grid.seigaiha_style,
+        crate::cells::SeigaihaStyle::Flame
+    );
+    assert_eq!(
+        seigaiha_flame.to_form_map().get("seigaiha_style"),
+        Some(&json!("flame"))
+    );
+    assert!(!seigaiha_flame.to_form_map().contains_key("rings"));
+    assert!(!seigaiha_flame.to_form_map().contains_key("corner_radius"));
+    let seigaiha_fountain = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"seigaiha","seigaiha_style":"fountain"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        seigaiha_fountain.grid.seigaiha_style,
+        crate::cells::SeigaihaStyle::Fountain
+    );
+    assert_eq!(seigaiha_fountain.grid.rings, 4);
+    assert_eq!(
+        seigaiha_fountain.to_form_map().get("seigaiha_style"),
+        Some(&json!("fountain"))
+    );
+    assert_eq!(
+        seigaiha_fountain.to_form_map().get("rings"),
+        Some(&json!(4))
+    );
+    assert!(
+        !seigaiha_fountain
+            .to_form_map()
+            .contains_key("corner_radius")
+    );
+    let seigaiha_plume = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"seigaiha","seigaiha_style":"plume"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        seigaiha_plume.grid.seigaiha_style,
+        crate::cells::SeigaihaStyle::Plume
+    );
+    assert_eq!(seigaiha_plume.grid.rings, 5);
+    assert_eq!(
+        seigaiha_plume.to_form_map().get("seigaiha_style"),
+        Some(&json!("plume"))
+    );
+    assert_eq!(seigaiha_plume.to_form_map().get("rings"), Some(&json!(5)));
+    assert!(!seigaiha_plume.to_form_map().contains_key("corner_radius"));
     let y_chev = crate::params::Params::parse(
         &json!({"faces":[{"body":"A","index":1}],"shape":"y_chevron"}).to_string(),
     )
     .unwrap();
     assert_eq!(y_chev.grid.shape, crate::cells::CellShape::YChevron);
+    assert_eq!(
+        y_chev.grid.y_chevron_style,
+        crate::cells::YChevronStyle::Classic
+    );
     assert_eq!(y_chev.to_form_map().get("shape"), Some(&json!("y_chevron")));
+    assert_eq!(
+        y_chev.to_form_map().get("y_chevron_style"),
+        Some(&json!("classic"))
+    );
+    let y_chev_pin = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"y_chevron","y_chevron_style":"pinwheel"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        y_chev_pin.grid.y_chevron_style,
+        crate::cells::YChevronStyle::Pinwheel
+    );
+    assert_eq!(
+        y_chev_pin.to_form_map().get("y_chevron_style"),
+        Some(&json!("pinwheel"))
+    );
+    assert!(y_chev_pin.to_form_map().contains_key("corner_radius"));
+    let y_chev_star = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"y_chevron","y_chevron_style":"star"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        y_chev_star.grid.y_chevron_style,
+        crate::cells::YChevronStyle::Star
+    );
+    assert_eq!(
+        y_chev_star.to_form_map().get("y_chevron_style"),
+        Some(&json!("star"))
+    );
+    assert!(y_chev_star.to_form_map().contains_key("corner_radius"));
+    let y_chev_arrow = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"y_chevron","y_chevron_style":"arrow"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        y_chev_arrow.grid.y_chevron_style,
+        crate::cells::YChevronStyle::Arrow
+    );
+    assert_eq!(
+        y_chev_arrow.to_form_map().get("y_chevron_style"),
+        Some(&json!("arrow"))
+    );
+    assert!(y_chev_arrow.to_form_map().contains_key("corner_radius"));
     let shippo = crate::params::Params::parse(
         &json!({"faces":[{"body":"A","index":1}],"shape":"shippo"}).to_string(),
     )
@@ -539,43 +660,174 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         shippo_interlocking.to_form_map().get("shippo_style"),
         Some(&json!("interlocking"))
     );
-    let q_classic = crate::params::Params::parse(
-        &json!({"faces":[{"body":"A","index":1}],"shape":"quatrefoil"}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        q_classic.grid.quatrefoil_style,
-        crate::cells::QuatrefoilStyle::Classic
-    );
-    assert_eq!(
-        q_classic.to_form_map().get("quatrefoil_style"),
-        Some(&json!("classic"))
-    );
-    assert_eq!(
-        q_classic.to_form_map().get("dot_grid"),
-        Some(&json!("hexagonal"))
-    );
-    let q_lattice = crate::params::Params::parse(
-        &json!({"faces":[{"body":"A","index":1}],"shape":"quatrefoil","quatrefoil_style":"lattice","dot_grid":"gradient"})
+    let shippo_jali = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"shippo","shippo_style":"jali"})
             .to_string(),
     )
     .unwrap();
     assert_eq!(
-        q_lattice.grid.quatrefoil_style,
-        crate::cells::QuatrefoilStyle::Lattice
+        shippo_jali.grid.shippo_style,
+        crate::cells::ShippoStyle::Jali
     );
     assert_eq!(
-        q_lattice.to_form_map().get("quatrefoil_style"),
+        shippo_jali.to_form_map().get("shippo_style"),
+        Some(&json!("jali"))
+    );
+    let shippo_swirl = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"shippo","shippo_style":"swirl"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        shippo_swirl.grid.shippo_style,
+        crate::cells::ShippoStyle::Swirl
+    );
+    assert_eq!(
+        shippo_swirl.to_form_map().get("shippo_style"),
+        Some(&json!("swirl"))
+    );
+    let c_classic = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"clover"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        c_classic.grid.clover_style,
+        crate::cells::CloverStyle::Classic
+    );
+    assert_eq!(
+        c_classic.to_form_map().get("clover_style"),
+        Some(&json!("classic"))
+    );
+    assert_eq!(
+        c_classic.to_form_map().get("dot_grid"),
+        Some(&json!("hexagonal"))
+    );
+    let c_lattice = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"clover","clover_style":"lattice","dot_grid":"gradient"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        c_lattice.grid.clover_style,
+        crate::cells::CloverStyle::Lattice
+    );
+    assert_eq!(
+        c_lattice.to_form_map().get("clover_style"),
         Some(&json!("lattice"))
     );
-    assert!(!q_lattice.to_form_map().contains_key("dot_grid"));
-    assert!(!q_lattice.to_form_map().contains_key("gradient_dir"));
-    assert!(!q_lattice.to_form_map().contains_key("min_size"));
-    assert!(!q_lattice.to_form_map().contains_key("corner_radius"));
+    assert!(!c_lattice.to_form_map().contains_key("dot_grid"));
+    assert!(!c_lattice.to_form_map().contains_key("gradient_dir"));
+    assert!(!c_lattice.to_form_map().contains_key("min_size"));
+    assert!(!c_lattice.to_form_map().contains_key("corner_radius"));
     assert!(
         crate::params::Params::parse(
-            &json!({"faces":[{"body":"A","index":1}],"shape":"quatrefoil","quatrefoil_style":"lattice","size":3.0,"web":1.5})
+            &json!({"faces":[{"body":"A","index":1}],"shape":"clover","clover_style":"lattice","size":3.0,"web":1.5})
                 .to_string(),
+        )
+        .is_err()
+    );
+    let c_petal = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"clover","clover_style":"petal","dot_grid":"gradient"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(c_petal.grid.clover_style, crate::cells::CloverStyle::Petal);
+    assert_eq!(
+        c_petal.to_form_map().get("clover_style"),
+        Some(&json!("petal"))
+    );
+    assert!(!c_petal.to_form_map().contains_key("dot_grid"));
+    assert!(!c_petal.to_form_map().contains_key("gradient_dir"));
+    assert!(!c_petal.to_form_map().contains_key("min_size"));
+    assert!(!c_petal.to_form_map().contains_key("corner_radius"));
+    let c_blossom = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"clover","clover_style":"blossom","dot_grid":"gradient"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        c_blossom.grid.clover_style,
+        crate::cells::CloverStyle::Blossom
+    );
+    assert_eq!(
+        c_blossom.to_form_map().get("clover_style"),
+        Some(&json!("blossom"))
+    );
+    assert!(!c_blossom.to_form_map().contains_key("dot_grid"));
+    assert!(!c_blossom.to_form_map().contains_key("gradient_dir"));
+    assert!(!c_blossom.to_form_map().contains_key("min_size"));
+    assert!(!c_blossom.to_form_map().contains_key("corner_radius"));
+    let c_moroccan = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"clover","clover_style":"moroccan","dot_grid":"gradient"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        c_moroccan.grid.clover_style,
+        crate::cells::CloverStyle::Moroccan
+    );
+    assert_eq!(
+        c_moroccan.to_form_map().get("clover_style"),
+        Some(&json!("moroccan"))
+    );
+    assert!(!c_moroccan.to_form_map().contains_key("dot_grid"));
+    assert!(!c_moroccan.to_form_map().contains_key("gradient_dir"));
+    assert!(!c_moroccan.to_form_map().contains_key("min_size"));
+    assert!(!c_moroccan.to_form_map().contains_key("corner_radius"));
+    let c_rosette = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"clover","clover_style":"rosette","dot_grid":"gradient"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        c_rosette.grid.clover_style,
+        crate::cells::CloverStyle::Rosette
+    );
+    assert_eq!(
+        c_rosette.to_form_map().get("clover_style"),
+        Some(&json!("rosette"))
+    );
+    assert!(!c_rosette.to_form_map().contains_key("dot_grid"));
+    assert!(!c_rosette.to_form_map().contains_key("gradient_dir"));
+    assert!(!c_rosette.to_form_map().contains_key("min_size"));
+    assert!(!c_rosette.to_form_map().contains_key("corner_radius"));
+    let s_weave = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"slot","slot_layout":"weave","end_style":"square","corner_radius":1.0})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(s_weave.grid.dot_grid, crate::cells::DotGrid::Weave);
+    assert!((s_weave.grid.slot_ratio - 2.0).abs() < 1e-9);
+    assert_eq!(
+        s_weave.to_form_map().get("slot_layout"),
+        Some(&json!("weave"))
+    );
+    assert!(!s_weave.to_form_map().contains_key("end_style"));
+    assert!(!s_weave.to_form_map().contains_key("corner_radius"));
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":"weave"})
+                .to_string()
+        )
+        .is_err()
+    );
+    let s_lattice = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"slot","slot_layout":"lattice","end_style":"square","corner_radius":1.0})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(s_lattice.grid.dot_grid, crate::cells::DotGrid::Lattice);
+    assert!((s_lattice.grid.slot_ratio - 2.0).abs() < 1e-9);
+    assert_eq!(
+        s_lattice.to_form_map().get("slot_layout"),
+        Some(&json!("lattice"))
+    );
+    assert!(!s_lattice.to_form_map().contains_key("end_style"));
+    assert!(!s_lattice.to_form_map().contains_key("corner_radius"));
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"circle","dot_grid":"lattice"})
+                .to_string()
         )
         .is_err()
     );
@@ -587,7 +839,7 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         .unwrap();
         assert_eq!(c.to_form_map().get("gap_holes"), Some(&json!(gap)));
     }
-    for style in ["classic", "orthogonal"] {
+    for style in ["classic", "orthogonal", "mondrian"] {
         let ic = crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"ice_ray","ice_style":style})
                 .to_string(),
@@ -614,14 +866,26 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         )
         .is_err()
     );
-    for style in ["classic", "interlaced", "plaid", "pinwheel", "chevron", "bracketed"] {
+    for style in [
+        "classic",
+        "interlaced",
+        "plaid",
+        "pinwheel",
+        "chevron",
+        "bracketed",
+        "weave",
+        "twill",
+    ] {
         let dm = crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":style,"diamond_ratio":0.3})
                 .to_string(),
         )
         .unwrap();
         assert_eq!(dm.to_form_map().get("diamond_style"), Some(&json!(style)));
-        if matches!(style, "interlaced" | "chevron" | "bracketed") {
+        if matches!(
+            style,
+            "interlaced" | "chevron" | "bracketed" | "weave" | "twill"
+        ) {
             assert_eq!(dm.to_form_map().get("diamond_ratio"), Some(&json!(0.3)));
             assert!(!dm.to_form_map().contains_key("stripes"));
         } else if style == "plaid" {
@@ -681,7 +945,172 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         )
         .is_err()
     );
-    for style in ["classic", "pinwheel", "hex_split", "aperture"] {
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"weave","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"weave","diamond_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"twill","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"diamond","diamond_style":"twill","diamond_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in [
+        "classic",
+        "pinwheel",
+        "lattice",
+        "tumbled",
+        "deco",
+        "fretwork",
+        "tic_tac_toe",
+        "sudoku",
+        "mosaic",
+        "kite",
+        "bowtie",
+    ] {
+        let sq = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":style,"square_ratio":0.4,"empty_ratio":0.25,"seed":7,"stripes":3})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(sq.to_form_map().get("square_style"), Some(&json!(style)));
+        if matches!(
+            style,
+            "pinwheel" | "lattice" | "fretwork" | "mosaic" | "kite" | "bowtie"
+        ) {
+            assert_eq!(sq.to_form_map().get("square_ratio"), Some(&json!(0.4)));
+            assert!(!sq.to_form_map().contains_key("stripes"));
+            assert!(!sq.to_form_map().contains_key("end_style"));
+            assert!(!sq.to_form_map().contains_key("edge_fade"));
+            assert!(sq.to_form_map().contains_key("corner_radius"));
+        } else if style == "tic_tac_toe" || style == "sudoku" {
+            assert!(!sq.to_form_map().contains_key("square_ratio"));
+            assert_eq!(sq.to_form_map().get("empty_ratio"), Some(&json!(0.25)));
+            assert_eq!(sq.to_form_map().get("seed"), Some(&json!(7)));
+            assert!(!sq.to_form_map().contains_key("stripes"));
+            assert!(!sq.to_form_map().contains_key("end_style"));
+            assert!(!sq.to_form_map().contains_key("edge_fade"));
+            assert!(sq.to_form_map().contains_key("corner_radius"));
+        } else if style == "tumbled" {
+            assert!(!sq.to_form_map().contains_key("square_ratio"));
+            assert!(!sq.to_form_map().contains_key("stripes"));
+            assert!(!sq.to_form_map().contains_key("end_style"));
+            assert!(!sq.to_form_map().contains_key("edge_fade"));
+            assert!(sq.to_form_map().contains_key("corner_radius"));
+        } else if style == "deco" {
+            assert!(!sq.to_form_map().contains_key("square_ratio"));
+            assert_eq!(sq.to_form_map().get("stripes"), Some(&json!(3)));
+            assert!(!sq.to_form_map().contains_key("end_style"));
+            assert!(!sq.to_form_map().contains_key("edge_fade"));
+            assert!(sq.to_form_map().contains_key("corner_radius"));
+        } else {
+            assert!(!sq.to_form_map().contains_key("square_ratio"));
+            assert_eq!(sq.to_form_map().get("stripes"), Some(&json!(3)));
+            assert!(sq.to_form_map().contains_key("end_style"));
+        }
+    }
+    let ttt_default = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"tic_tac_toe"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        ttt_default.to_form_map().get("empty_ratio"),
+        Some(&json!(0.3))
+    );
+    assert_eq!(ttt_default.to_form_map().get("seed"), Some(&json!(0)));
+    let sudoku_default = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"sudoku"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        sudoku_default.to_form_map().get("empty_ratio"),
+        Some(&json!(0.3))
+    );
+    assert_eq!(sudoku_default.to_form_map().get("seed"), Some(&json!(0)));
+    for ok_max in ["tic_tac_toe", "sudoku"] {
+        let p = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":ok_max,"empty_ratio":1.0})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(p.to_form_map().get("empty_ratio"), Some(&json!(1.0)));
+    }
+    for bad in [
+        json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"tic_tac_toe","size":0.5}),
+        json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"tic_tac_toe","empty_ratio":-0.1}),
+        json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"tic_tac_toe","empty_ratio":1.05}),
+        json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"sudoku","size":0.5}),
+        json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"sudoku","empty_ratio":-0.1}),
+        json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"sudoku","empty_ratio":1.05}),
+    ] {
+        assert!(crate::params::Params::parse(&bad.to_string()).is_err());
+    }
+    for style in [
+        "pinwheel", "lattice", "fretwork", "mosaic", "kite", "bowtie",
+    ] {
+        assert!(
+            crate::params::Params::parse(
+                &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":style,"size":0.5})
+                    .to_string(),
+            )
+            .is_err()
+        );
+        assert!(
+            crate::params::Params::parse(
+                &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":style,"square_ratio":0.05})
+                    .to_string(),
+            )
+            .is_err()
+        );
+    }
+    let deco_default = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"deco"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(deco_default.to_form_map().get("stripes"), Some(&json!(4)));
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"deco","stripes":1})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"deco","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"square","square_style":"unknown"})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in ["classic", "pinwheel", "hex_split", "aperture", "swirl"] {
         let tr = crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":style,"triangle_ratio":0.35})
                 .to_string(),
@@ -692,6 +1121,11 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
             assert_eq!(tr.to_form_map().get("triangle_ratio"), Some(&json!(0.35)));
         } else {
             assert!(!tr.to_form_map().contains_key("triangle_ratio"));
+        }
+        if style == "swirl" {
+            assert!(!tr.to_form_map().contains_key("corner_radius"));
+        } else {
+            assert!(tr.to_form_map().contains_key("corner_radius"));
         }
     }
     assert!(
@@ -711,6 +1145,76 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
     assert!(
         crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"triangle","triangle_style":"unknown"})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in ["classic", "aperture", "pinwheel", "star", "shutter"] {
+        let kg = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kagome","kagome_style":style,"kagome_ratio":0.35})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(kg.to_form_map().get("kagome_style"), Some(&json!(style)));
+        if matches!(style, "aperture" | "pinwheel" | "shutter") {
+            assert_eq!(kg.to_form_map().get("kagome_ratio"), Some(&json!(0.35)));
+        } else {
+            assert!(!kg.to_form_map().contains_key("kagome_ratio"));
+        }
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kagome","kagome_style":"shutter","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kagome","kagome_style":"shutter","kagome_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kagome","kagome_style":"aperture","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kagome","kagome_style":"aperture","kagome_ratio":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kagome","kagome_style":"unknown"})
+                .to_string(),
+        )
+        .is_err()
+    );
+    for style in ["classic", "crystal"] {
+        let km = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kumiko","kumiko_style":style})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(km.to_form_map().get("kumiko_style"), Some(&json!(style)));
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kumiko","kumiko_style":"crystal","size":0.5})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"kumiko","kumiko_style":"unknown"})
                 .to_string(),
         )
         .is_err()
@@ -735,7 +1239,7 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         )
         .is_err()
     );
-    for style in ["classic", "spider_web", "wormhole"] {
+    for style in ["classic", "spider_web", "wormhole", "twisted"] {
         let cc = crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"concentric","concentric_style":style})
                 .to_string(),
@@ -747,10 +1251,22 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         );
         if style == "wormhole" {
             assert_eq!(cc.to_form_map().get("spokes"), Some(&json!(20)));
+            assert!(!cc.to_form_map().contains_key("corner_radius"));
+        } else if style == "twisted" {
+            assert_eq!(cc.to_form_map().get("spokes"), Some(&json!(4)));
+            assert!(cc.to_form_map().contains_key("corner_radius"));
         } else {
             assert_eq!(cc.to_form_map().get("spokes"), Some(&json!(8)));
+            assert!(!cc.to_form_map().contains_key("corner_radius"));
         }
     }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"concentric","concentric_style":"twisted","spokes":2})
+                .to_string(),
+        )
+        .is_err()
+    );
     assert!(
         crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"concentric","concentric_style":"spider_web","spokes":2})
@@ -842,6 +1358,71 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
             );
         }
     }
+    // Stripe styles: Classic exposes end_style; Chevron exposes slot_ratio and corner_radius.
+    let st_classic = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"stripe"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        st_classic.grid.stripe_style,
+        crate::cells::StripeStyle::Classic
+    );
+    let st_classic_map = st_classic.to_form_map();
+    assert_eq!(st_classic_map.get("stripe_style"), Some(&json!("classic")));
+    assert_eq!(st_classic_map.get("end_style"), Some(&json!("rounded")));
+    assert!(!st_classic_map.contains_key("slot_ratio"));
+    assert!(!st_classic_map.contains_key("corner_radius"));
+    let st_chevron = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"stripe","stripe_style":"chevron","slot_ratio":3.5,"corner_radius":0.6})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        st_chevron.grid.stripe_style,
+        crate::cells::StripeStyle::Chevron
+    );
+    assert!((st_chevron.grid.slot_ratio - 3.5).abs() < 1e-9);
+    assert!(st_chevron.grid.supports_corner_radius());
+    let st_chevron_map = st_chevron.to_form_map();
+    assert_eq!(st_chevron_map.get("stripe_style"), Some(&json!("chevron")));
+    assert_eq!(st_chevron_map.get("slot_ratio"), Some(&json!(3.5)));
+    assert_eq!(st_chevron_map.get("corner_radius"), Some(&json!(0.6)));
+    assert!(!st_chevron_map.contains_key("end_style"));
+    for style in ["wave", "wave_alt"] {
+        let st_wave = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"stripe","stripe_style":style,"slot_ratio":3.0,"wave_amplitude":0.65,"end_style":"square"})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(!st_wave.grid.supports_corner_radius());
+        let wm = st_wave.to_form_map();
+        assert_eq!(wm.get("stripe_style"), Some(&json!(style)));
+        assert_eq!(wm.get("slot_ratio"), Some(&json!(3.0)));
+        assert_eq!(wm.get("wave_amplitude"), Some(&json!(0.65)));
+        assert_eq!(wm.get("end_style"), Some(&json!("square")));
+        assert!(!wm.contains_key("corner_radius"));
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"stripe","stripe_style":"wave","wave_amplitude":0.05})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"stripe","stripe_style":"wave","wave_amplitude":1.2})
+                .to_string(),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"stripe","stripe_style":"unknown"})
+                .to_string(),
+        )
+        .is_err()
+    );
     let brick = crate::params::Params::parse(
         &json!({"faces":[{"body":"A","index":1}],"shape":"slot","end_style":"square","slot_ratio":1.0,"corner_radius":0.8})
             .to_string(),
@@ -1185,6 +1766,44 @@ fn stripe_respects_end_style_and_wraps_cylinder_seamlessly() {
         assert_eq!(dxf.contains("\n42\n"), expect_arcs, "{end_style}");
         assert_eq!(model.first("solid.emboss")["mode"], "emboss");
     }
+
+    // Default cell size for Stripe matches default web (1.5 mm) for a 1:1 cut/rib ratio.
+    let stripe_def = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"stripe"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(stripe_def.grid.size, 1.5);
+    assert_eq!(stripe_def.grid.web, 1.5);
+    assert_eq!(stripe_def.to_form_map().get("size"), Some(&json!(1.5)));
+
+    // 90-degree horizontal stripes on a complete cylinder use exact tangent full-turn bands
+    // without clamping emboss depth down to 0.10 mm.
+    for mode in ["cut", "raised"] {
+        let mut model = Model {
+            mixed: true,
+            ..Default::default()
+        };
+        let out = apply(
+            &mut model,
+            json!({
+                "faces": [{"body": "A", "name": "wall"}],
+                "shape": "stripe",
+                "angle": 90.0,
+                "mode": mode,
+                "depth": 2.0,
+                "margin": 1.5
+            }),
+        );
+        assert_eq!(out["details"][0]["method"], "emboss", "{mode}");
+        assert_eq!(out["details"][0]["wrapped_360"], true, "{mode}");
+        assert!(out["total_cells"].as_u64().unwrap() >= 5, "{mode}");
+        assert_eq!(model.first("solid.emboss")["depth"], 2.0, "{mode}");
+        let dxf = model.first("sketch.insert_dxf")["text"].as_str().unwrap();
+        assert!(
+            !dxf.contains("\n42\n"),
+            "full-turn bands must be straight rectangles"
+        );
+    }
 }
 
 #[test]
@@ -1494,7 +2113,7 @@ fn update_face_resolution_keeps_persistent_name_and_allows_replacement() {
 
 #[test]
 fn circle_gradient_validation_and_dxf_radii() {
-    // Non-dot-grid shapes reject gradient layout, while polygon/circle/slot/quatrefoil accept it.
+    // Non-dot-grid shapes reject gradient layout, while polygon/circle/slot/clover accept it.
     assert!(
         crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"square","dot_grid":"gradient"})
@@ -1502,7 +2121,7 @@ fn circle_gradient_validation_and_dxf_radii() {
         )
         .is_err()
     );
-    for ok_shape in ["polygon", "circle", "slot", "quatrefoil"] {
+    for ok_shape in ["polygon", "circle", "slot", "clover"] {
         let layout_key = if ok_shape == "slot" {
             "slot_layout"
         } else {
@@ -1603,7 +2222,7 @@ fn circle_gradient_validation_and_dxf_radii() {
 #[test]
 fn packed_layout_validation_and_dxf_emission() {
     // Only circle and polygon accept packed layout; random direction is rejected on gradient.
-    for bad_shape in ["square", "slot", "quatrefoil", "triangle"] {
+    for bad_shape in ["square", "slot", "clover", "triangle"] {
         let layout_key = if bad_shape == "slot" {
             "slot_layout"
         } else {
@@ -2349,23 +2968,23 @@ fn clipped_circles_emit_exact_dxf_bulge_arcs_instead_of_facets() {
 }
 
 #[test]
-fn unwrap_bends_defaults_off_and_unwraps_chamfer_chain_seamlessly() {
-    // 1. `unwrap_bends` defaults to false and persists in form map.
+fn unwrap_bends_defaults_on_and_unwraps_chamfer_chain_seamlessly() {
+    // 1. `unwrap_bends` defaults to true and persists in form map.
     let def = crate::params::Params::parse(
         &json!({"faces":[{"body":"A","index":1}],"shape":"polygon"}).to_string(),
     )
     .unwrap();
-    assert!(!def.unwrap_bends);
-    assert_eq!(def.to_form_map()["unwrap_bends"], json!(false));
+    assert!(def.unwrap_bends);
+    assert_eq!(def.to_form_map()["unwrap_bends"], json!(true));
 
-    // 2. When enabled on Top + Chamfer + Front, cells run right up to internal seams (margin=0 at seams).
-    let enabled = crate::params::Params::parse(
-        &json!({"faces":[{"body":"A","index":1}],"shape":"ice_ray","unwrap_bends":true})
+    // 2. Explicit `false` disables bend unwrapping and round-trips in form map.
+    let disabled = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"ice_ray","unwrap_bends":false})
             .to_string(),
     )
     .unwrap();
-    assert!(enabled.unwrap_bends);
-    assert_eq!(enabled.to_form_map()["unwrap_bends"], json!(true));
+    assert!(!disabled.unwrap_bends);
+    assert_eq!(disabled.to_form_map()["unwrap_bends"], json!(false));
 }
 
 #[test]
@@ -2398,7 +3017,7 @@ fn parses_corner_style_leaf_vein_corner_radius_edge_fade_and_hub_diameter_defaul
     assert_eq!(fmap["corner_radius"], json!(1.2));
     assert_eq!(fmap["edge_fade"], json!(8.0));
 
-    // 3. Leaf Vein supports corner_radius (without corner_style).
+    // 3. Leaf Vein supports corner_radius (without corner_style) and Classic / Foliage styles.
     let lv = crate::params::Params::parse(
         &json!({"faces":[{"body":"A","index":1}],"shape":"leaf_vein","corner_radius":1.5})
             .to_string(),
@@ -2406,8 +3025,35 @@ fn parses_corner_style_leaf_vein_corner_radius_edge_fade_and_hub_diameter_defaul
     .unwrap();
     assert!(lv.grid.supports_corner_radius());
     assert!(!lv.grid.supports_corner_style());
+    assert_eq!(
+        lv.grid.leaf_vein_style,
+        crate::cells::LeafVeinStyle::Classic
+    );
+    assert_eq!(lv.to_form_map()["leaf_vein_style"], json!("classic"));
     assert_eq!(lv.to_form_map()["corner_radius"], json!(1.5));
     assert!(!lv.to_form_map().contains_key("corner_style"));
+    let lv_fol = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"leaf_vein","leaf_vein_style":"foliage"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        lv_fol.grid.leaf_vein_style,
+        crate::cells::LeafVeinStyle::Foliage
+    );
+    assert_eq!(lv_fol.to_form_map()["leaf_vein_style"], json!("foliage"));
+    let lv_palm = crate::params::Params::parse(
+        &json!({"faces":[{"body":"A","index":1}],"shape":"leaf_vein","leaf_vein_style":"palm"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        lv_palm.grid.leaf_vein_style,
+        crate::cells::LeafVeinStyle::Palm
+    );
+    assert_eq!(lv_palm.to_form_map()["leaf_vein_style"], json!("palm"));
+    assert!(!lv_palm.to_form_map().contains_key("seed"));
+    assert!(!lv_palm.to_form_map().contains_key("irregularity"));
 
     // 4. GradientDir::EdgeFade works for Gradient and Packed layouts.
     for layout in ["gradient", "packed"] {

@@ -74,22 +74,29 @@ impl Params {
             None | Some(Value::Null) => mode == PatternMode::NewBody,
             _ => false,
         };
-        let unwrap_bends = v["unwrap_bends"] == true;
+        let unwrap_bends = v
+            .get("unwrap_bends")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let shape_name = choice("shape", "polygon");
         let shape = serde_json::from_value(Value::from(shape_name))
             .map_err(|_| invalid("shape", format!("unsupported shape \"{shape_name}\"")))?;
-        let quatrefoil_style = match choice("quatrefoil_style", "classic") {
-            "classic" => QuatrefoilStyle::Classic,
-            "lattice" => QuatrefoilStyle::Lattice,
+        let clover_style = match choice("clover_style", "classic") {
+            "classic" => CloverStyle::Classic,
+            "lattice" => CloverStyle::Lattice,
+            "petal" => CloverStyle::Petal,
+            "blossom" => CloverStyle::Blossom,
+            "moroccan" => CloverStyle::Moroccan,
+            "rosette" => CloverStyle::Rosette,
             _ => {
                 return Err(invalid(
-                    "quatrefoil_style",
-                    "must be \"classic\" or \"lattice\"",
+                    "clover_style",
+                    "must be \"classic\", \"lattice\", \"petal\", \"blossom\", \"moroccan\", or \"rosette\"",
                 ));
             }
         };
-        let is_lattice_quatrefoil =
-            shape == CellShape::Quatrefoil && quatrefoil_style == QuatrefoilStyle::Lattice;
+        let is_lattice_clover = shape == CellShape::Clover && clover_style == CloverStyle::Lattice;
+        let is_styled_clover = shape == CellShape::Clover && clover_style != CloverStyle::Classic;
         let (layout_field, layout_value) = if shape == CellShape::Slot {
             ("slot_layout", choice("slot_layout", "hexagonal"))
         } else {
@@ -101,26 +108,34 @@ impl Params {
             "fibonacci" => DotGrid::Fibonacci,
             "gradient" => DotGrid::Gradient,
             "packed" => DotGrid::Packed,
+            "weave" => DotGrid::Weave,
+            "lattice" => DotGrid::Lattice,
             _ => {
                 return Err(invalid(
                     layout_field,
-                    "must be \"hexagonal\", \"square\", \"fibonacci\", \"gradient\", or \"packed\"",
+                    "must be \"hexagonal\", \"square\", \"fibonacci\", \"gradient\", \"packed\", \"weave\", or \"lattice\"",
                 ));
             }
         };
+        if matches!(dot_grid, DotGrid::Weave | DotGrid::Lattice) && shape != CellShape::Slot {
+            return Err(invalid(
+                "dot_grid",
+                "\"weave\" and \"lattice\" layouts are only supported for slot shape",
+            ));
+        }
         if dot_grid == DotGrid::Gradient
             && !matches!(
                 shape,
-                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
+                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Clover
             )
         {
             return Err(invalid(
                 "dot_grid",
-                "\"gradient\" layout is only supported for polygon, circle, slot, or quatrefoil shapes",
+                "\"gradient\" layout is only supported for polygon, circle, slot, or clover shapes",
             ));
         }
         if dot_grid == DotGrid::Packed
-            && !is_lattice_quatrefoil
+            && !is_styled_clover
             && !matches!(shape, CellShape::Circle | CellShape::Polygon)
         {
             return Err(invalid(
@@ -141,9 +156,7 @@ impl Params {
                 ));
             }
         };
-        if dot_grid == DotGrid::Gradient
-            && !is_lattice_quatrefoil
-            && gradient_dir == GradientDir::Random
+        if dot_grid == DotGrid::Gradient && !is_styled_clover && gradient_dir == GradientDir::Random
         {
             return Err(invalid(
                 "gradient_dir",
@@ -190,7 +203,13 @@ impl Params {
             }
         };
         let sides = js_round(num("sides", 6., 3., 16.)?) as usize;
-        let slot_ratio = num("slot_ratio", 2.5, 1.0, 8.)?;
+        let default_slot_ratio =
+            if shape == CellShape::Slot && matches!(dot_grid, DotGrid::Weave | DotGrid::Lattice) {
+                2.0
+            } else {
+                2.5
+            };
+        let slot_ratio = num("slot_ratio", default_slot_ratio, 1.0, 8.)?;
         let stripe_end = match choice("end_style", "rounded") {
             "rounded" => StripeEnd::Rounded,
             "square" => StripeEnd::Square,
@@ -198,28 +217,86 @@ impl Params {
                 return Err(invalid("end_style", "must be \"rounded\" or \"square\""));
             }
         };
-        let rings = js_round(num("rings", 3., 2., 6.)?) as usize;
+        let stripe_style = match choice("stripe_style", "classic") {
+            "classic" => StripeStyle::Classic,
+            "chevron" => StripeStyle::Chevron,
+            "wave" => StripeStyle::Wave,
+            "wave_alt" => StripeStyle::WaveAlt,
+            _ => {
+                return Err(invalid(
+                    "stripe_style",
+                    "must be \"classic\", \"chevron\", \"wave\", or \"wave_alt\"",
+                ));
+            }
+        };
+        let wave_amplitude = num("wave_amplitude", 0.5, 0.1, 1.0)?;
+        let seigaiha_style = match choice("seigaiha_style", "classic") {
+            "classic" => SeigaihaStyle::Classic,
+            "flame" => SeigaihaStyle::Flame,
+            "fountain" => SeigaihaStyle::Fountain,
+            "plume" => SeigaihaStyle::Plume,
+            _ => {
+                return Err(invalid(
+                    "seigaiha_style",
+                    "must be \"classic\", \"flame\", \"fountain\", or \"plume\"",
+                ));
+            }
+        };
+        let default_rings = if shape == CellShape::Seigaiha {
+            match seigaiha_style {
+                SeigaihaStyle::Fountain => 4.,
+                SeigaihaStyle::Plume => 5.,
+                _ => 3.,
+            }
+        } else {
+            3.
+        };
+        let rings = js_round(num("rings", default_rings, 2., 6.)?) as usize;
         let shippo_style = match choice("shippo_style", "classic") {
             "classic" => ShippoStyle::Classic,
             "double" => ShippoStyle::Double,
             "interlocking" => ShippoStyle::Interlocking,
+            "jali" => ShippoStyle::Jali,
+            "swirl" => ShippoStyle::Swirl,
             _ => {
                 return Err(invalid(
                     "shippo_style",
-                    "must be \"classic\", \"double\", or \"interlocking\"",
+                    "must be \"classic\", \"double\", \"interlocking\", \"jali\", or \"swirl\"",
                 ));
             }
         };
         let ice_style = match choice("ice_style", "classic") {
             "classic" => IceStyle::Classic,
             "orthogonal" => IceStyle::Orthogonal,
+            "mondrian" => IceStyle::Mondrian,
             _ => {
                 return Err(invalid(
                     "ice_style",
-                    "must be \"classic\" or \"orthogonal\"",
+                    "must be \"classic\", \"orthogonal\", or \"mondrian\"",
                 ));
             }
         };
+        let square_style = match choice("square_style", "classic") {
+            "classic" => SquareStyle::Classic,
+            "pinwheel" => SquareStyle::Pinwheel,
+            "lattice" => SquareStyle::Lattice,
+            "tumbled" => SquareStyle::Tumbled,
+            "deco" => SquareStyle::Deco,
+            "fretwork" => SquareStyle::Fretwork,
+            "tic_tac_toe" => SquareStyle::TicTacToe,
+            "sudoku" => SquareStyle::Sudoku,
+            "mosaic" => SquareStyle::Mosaic,
+            "kite" => SquareStyle::Kite,
+            "bowtie" => SquareStyle::Bowtie,
+            _ => {
+                return Err(invalid(
+                    "square_style",
+                    "must be \"classic\", \"pinwheel\", \"lattice\", \"tumbled\", \"deco\", \"fretwork\", \"tic_tac_toe\", \"sudoku\", \"mosaic\", \"kite\", or \"bowtie\"",
+                ));
+            }
+        };
+        let square_ratio = num("square_ratio", 0.5, 0.15, 0.85)?;
+        let empty_ratio = num("empty_ratio", 0.3, 0.0, 1.0)?;
         let diamond_style = match choice("diamond_style", "classic") {
             "classic" => DiamondStyle::Classic,
             "interlaced" => DiamondStyle::Interlaced,
@@ -227,10 +304,12 @@ impl Params {
             "pinwheel" => DiamondStyle::Pinwheel,
             "chevron" => DiamondStyle::Chevron,
             "bracketed" => DiamondStyle::Bracketed,
+            "weave" => DiamondStyle::Weave,
+            "twill" => DiamondStyle::Twill,
             _ => {
                 return Err(invalid(
                     "diamond_style",
-                    "must be \"classic\", \"interlaced\", \"plaid\", \"pinwheel\", \"chevron\", or \"bracketed\"",
+                    "must be \"classic\", \"interlaced\", \"plaid\", \"pinwheel\", \"chevron\", \"bracketed\", \"weave\", or \"twill\"",
                 ));
             }
         };
@@ -240,14 +319,51 @@ impl Params {
             "pinwheel" => TriangleStyle::Pinwheel,
             "hex_split" => TriangleStyle::HexSplit,
             "aperture" => TriangleStyle::Aperture,
+            "swirl" => TriangleStyle::Swirl,
             _ => {
                 return Err(invalid(
                     "triangle_style",
-                    "must be \"classic\", \"pinwheel\", \"hex_split\", or \"aperture\"",
+                    "must be \"classic\", \"pinwheel\", \"hex_split\", \"aperture\", or \"swirl\"",
                 ));
             }
         };
         let triangle_ratio = num("triangle_ratio", 0.5, 0.15, 0.85)?;
+        let kagome_style = match choice("kagome_style", "classic") {
+            "classic" => KagomeStyle::Classic,
+            "aperture" => KagomeStyle::Aperture,
+            "pinwheel" => KagomeStyle::Pinwheel,
+            "star" => KagomeStyle::Star,
+            "shutter" => KagomeStyle::Shutter,
+            _ => {
+                return Err(invalid(
+                    "kagome_style",
+                    "must be \"classic\", \"aperture\", \"pinwheel\", \"star\", or \"shutter\"",
+                ));
+            }
+        };
+        let kagome_ratio = num("kagome_ratio", 0.5, 0.15, 0.85)?;
+        let kumiko_style = match choice("kumiko_style", "classic") {
+            "classic" => KumikoStyle::Classic,
+            "crystal" => KumikoStyle::Crystal,
+            _ => {
+                return Err(invalid(
+                    "kumiko_style",
+                    "must be \"classic\" or \"crystal\"",
+                ));
+            }
+        };
+        let y_chevron_style = match choice("y_chevron_style", "classic") {
+            "classic" => YChevronStyle::Classic,
+            "pinwheel" => YChevronStyle::Pinwheel,
+            "star" => YChevronStyle::Star,
+            "arrow" => YChevronStyle::Arrow,
+            _ => {
+                return Err(invalid(
+                    "y_chevron_style",
+                    "must be \"classic\", \"pinwheel\", \"star\", or \"arrow\"",
+                ));
+            }
+        };
         let voronoi_style = match choice("voronoi_style", "classic") {
             "classic" => VoronoiStyle::Classic,
             "cvt" => VoronoiStyle::Cvt,
@@ -264,21 +380,36 @@ impl Params {
             "classic" => ConcentricStyle::Classic,
             "spider_web" => ConcentricStyle::SpiderWeb,
             "wormhole" => ConcentricStyle::Wormhole,
+            "twisted" => ConcentricStyle::Twisted,
             _ => {
                 return Err(invalid(
                     "concentric_style",
-                    "must be \"classic\", \"spider_web\", or \"wormhole\"",
+                    "must be \"classic\", \"spider_web\", \"wormhole\", or \"twisted\"",
+                ));
+            }
+        };
+        let leaf_vein_style = match choice("leaf_vein_style", "classic") {
+            "classic" => LeafVeinStyle::Classic,
+            "foliage" => LeafVeinStyle::Foliage,
+            "palm" => LeafVeinStyle::Palm,
+            _ => {
+                return Err(invalid(
+                    "leaf_vein_style",
+                    "must be one of \"classic\", \"foliage\", \"palm\"",
                 ));
             }
         };
         let default_stripes = if shape == CellShape::Diamond && diamond_style == DiamondStyle::Plaid
         {
             3.
+        } else if shape == CellShape::Square && square_style == SquareStyle::Deco {
+            4.
         } else {
             1.
         };
         let cube_stripes = js_round(num("stripes", default_stripes, 1., 8.)?) as usize;
-        let size = num("size", 6., 0.4, 500.)?;
+        let default_size = if shape == CellShape::Stripe { 1.5 } else { 6. };
+        let size = num("size", default_size, 0.4, 500.)?;
         let web = num("web", 1.5, 0.2, 200.)?;
         let corner_style = match choice("corner_style", "fillet") {
             "fillet" => CornerStyle::Fillet,
@@ -309,10 +440,10 @@ impl Params {
             .and_then(|a| a.first().cloned());
         let mut grid = GridSpec::default();
         if (dot_grid == DotGrid::Gradient
-            && !is_lattice_quatrefoil
+            && !is_styled_clover
             && matches!(
                 shape,
-                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Quatrefoil
+                CellShape::Circle | CellShape::Polygon | CellShape::Slot | CellShape::Clover
             ))
             || (dot_grid == DotGrid::Packed
                 && matches!(shape, CellShape::Circle | CellShape::Polygon))
@@ -356,6 +487,15 @@ impl Params {
                 "Cell size must be at least 0.7 mm for Bracketed diamond.",
             ));
         }
+        if shape == CellShape::Diamond
+            && matches!(diamond_style, DiamondStyle::Weave | DiamondStyle::Twill)
+            && size < 0.7 - 1e-9
+        {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 0.7 mm for Weave or Twill diamond.",
+            ));
+        }
         if shape == CellShape::Triangle
             && triangle_style == TriangleStyle::Aperture
             && size < 1.0 - 1e-9
@@ -365,18 +505,74 @@ impl Params {
                 "Cell size must be at least 1.0 mm for Aperture triangle.",
             ));
         }
-        if is_lattice_quatrefoil {
+        if shape == CellShape::Kagome
+            && matches!(
+                kagome_style,
+                KagomeStyle::Aperture | KagomeStyle::Pinwheel | KagomeStyle::Shutter
+            )
+            && size < 1.0 - 1e-9
+        {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 1.0 mm for Aperture, Pinwheel, or Shutter Kagome.",
+            ));
+        }
+        if shape == CellShape::Kumiko && kumiko_style == KumikoStyle::Crystal && size < 1.0 - 1e-9 {
+            return Err(invalid(
+                "size",
+                "Cell size must be at least 1.0 mm for Crystal Kumiko.",
+            ));
+        }
+        if is_lattice_clover {
             let min_size = 2. * web + 0.8;
             if size < min_size - 1e-9 {
                 return Err(invalid(
                     "size",
                     format!(
-                        "Cell size must be at least {min_size:.1} mm for Lattice quatrefoil with {web} mm web."
+                        "Cell size must be at least {min_size:.1} mm for Lattice clover with {web} mm web."
                     ),
                 ));
             }
         }
-        if (shape == CellShape::Square
+        if shape == CellShape::Square
+            && matches!(
+                square_style,
+                SquareStyle::Pinwheel
+                    | SquareStyle::Lattice
+                    | SquareStyle::Deco
+                    | SquareStyle::Fretwork
+                    | SquareStyle::TicTacToe
+                    | SquareStyle::Sudoku
+                    | SquareStyle::Mosaic
+                    | SquareStyle::Kite
+                    | SquareStyle::Bowtie
+            )
+            && size < 1.0 - 1e-9
+        {
+            let label = match square_style {
+                SquareStyle::Pinwheel => "Pinwheel",
+                SquareStyle::Lattice => "Lattice",
+                SquareStyle::Deco => "Deco",
+                SquareStyle::Fretwork => "Fretwork",
+                SquareStyle::TicTacToe => "Tic-Tac-Toe",
+                SquareStyle::Sudoku => "Sudoku",
+                SquareStyle::Mosaic => "Mosaic",
+                SquareStyle::Kite => "Kite",
+                SquareStyle::Bowtie => "Bowtie",
+                _ => "Square",
+            };
+            return Err(invalid(
+                "size",
+                format!("Cell size must be at least 1.0 mm for {label} square."),
+            ));
+        }
+        if shape == CellShape::Square && square_style == SquareStyle::Deco && cube_stripes < 2 {
+            return Err(invalid(
+                "stripes",
+                "Deco square requires at least 2 stripes.",
+            ));
+        }
+        if ((shape == CellShape::Square && square_style == SquareStyle::Classic)
             || (shape == CellShape::IceRay && ice_style == IceStyle::Classic))
             && cube_stripes > 1
         {
@@ -393,10 +589,10 @@ impl Params {
             }
         }
         if shape == CellShape::Concentric {
-            let default_spokes = if concentric_style == ConcentricStyle::Wormhole {
-                20.
-            } else {
-                grid.spokes as f64
+            let default_spokes = match concentric_style {
+                ConcentricStyle::Wormhole => 20.,
+                ConcentricStyle::Twisted => 4.,
+                _ => grid.spokes as f64,
             };
             let spokes = num("spokes", default_spokes, 1., 32.)?;
             if spokes.fract() != 0. {
@@ -407,6 +603,12 @@ impl Params {
                 return Err(invalid(
                     "spokes",
                     "Spider Web concentric pattern requires at least 3 spokes.",
+                ));
+            }
+            if concentric_style == ConcentricStyle::Twisted && grid.spokes < 3 {
+                return Err(invalid(
+                    "spokes",
+                    "Twisted concentric pattern requires at least 3 spokes.",
                 ));
             }
             if concentric_style == ConcentricStyle::Wormhole && grid.spokes < 6 {
@@ -488,16 +690,27 @@ impl Params {
             sides,
             slot_ratio,
             stripe_end,
+            stripe_style,
+            wave_amplitude,
             rings,
-            quatrefoil_style,
+            seigaiha_style,
+            clover_style,
             shippo_style,
             ice_style,
+            square_style,
+            square_ratio,
+            empty_ratio,
             diamond_style,
             diamond_ratio,
             triangle_style,
             triangle_ratio,
+            kagome_style,
+            kagome_ratio,
+            kumiko_style,
+            y_chevron_style,
             voronoi_style,
             concentric_style,
+            leaf_vein_style,
             cube_stripes,
             seed,
             irregularity,
@@ -564,6 +777,8 @@ impl Params {
             DotGrid::Fibonacci => "fibonacci",
             DotGrid::Gradient => "gradient",
             DotGrid::Packed => "packed",
+            DotGrid::Weave => "weave",
+            DotGrid::Lattice => "lattice",
         };
         let gradient_dir = match self.grid.gradient_dir {
             GradientDir::Radial => "radial",
@@ -585,14 +800,32 @@ impl Params {
             StripeEnd::Rounded => "rounded",
             StripeEnd::Square => "square",
         };
-        let quatrefoil_style = match self.grid.quatrefoil_style {
-            QuatrefoilStyle::Classic => "classic",
-            QuatrefoilStyle::Lattice => "lattice",
+        let stripe_style = match self.grid.stripe_style {
+            StripeStyle::Classic => "classic",
+            StripeStyle::Chevron => "chevron",
+            StripeStyle::Wave => "wave",
+            StripeStyle::WaveAlt => "wave_alt",
+        };
+        let seigaiha_style = match self.grid.seigaiha_style {
+            SeigaihaStyle::Classic => "classic",
+            SeigaihaStyle::Flame => "flame",
+            SeigaihaStyle::Fountain => "fountain",
+            SeigaihaStyle::Plume => "plume",
+        };
+        let clover_style = match self.grid.clover_style {
+            CloverStyle::Classic => "classic",
+            CloverStyle::Lattice => "lattice",
+            CloverStyle::Petal => "petal",
+            CloverStyle::Blossom => "blossom",
+            CloverStyle::Moroccan => "moroccan",
+            CloverStyle::Rosette => "rosette",
         };
         let shippo_style = match self.grid.shippo_style {
             ShippoStyle::Classic => "classic",
             ShippoStyle::Double => "double",
             ShippoStyle::Interlocking => "interlocking",
+            ShippoStyle::Jali => "jali",
+            ShippoStyle::Swirl => "swirl",
         };
         let gap_holes = match self.grid.gap_holes {
             GapHoles::None => "none",
@@ -602,6 +835,20 @@ impl Params {
         let ice_style = match self.grid.ice_style {
             IceStyle::Classic => "classic",
             IceStyle::Orthogonal => "orthogonal",
+            IceStyle::Mondrian => "mondrian",
+        };
+        let square_style = match self.grid.square_style {
+            SquareStyle::Classic => "classic",
+            SquareStyle::Pinwheel => "pinwheel",
+            SquareStyle::Lattice => "lattice",
+            SquareStyle::Tumbled => "tumbled",
+            SquareStyle::Deco => "deco",
+            SquareStyle::Fretwork => "fretwork",
+            SquareStyle::TicTacToe => "tic_tac_toe",
+            SquareStyle::Sudoku => "sudoku",
+            SquareStyle::Mosaic => "mosaic",
+            SquareStyle::Kite => "kite",
+            SquareStyle::Bowtie => "bowtie",
         };
         let diamond_style = match self.grid.diamond_style {
             DiamondStyle::Classic => "classic",
@@ -610,12 +857,32 @@ impl Params {
             DiamondStyle::Pinwheel => "pinwheel",
             DiamondStyle::Chevron => "chevron",
             DiamondStyle::Bracketed => "bracketed",
+            DiamondStyle::Weave => "weave",
+            DiamondStyle::Twill => "twill",
         };
         let triangle_style = match self.grid.triangle_style {
             TriangleStyle::Classic => "classic",
             TriangleStyle::Pinwheel => "pinwheel",
             TriangleStyle::HexSplit => "hex_split",
             TriangleStyle::Aperture => "aperture",
+            TriangleStyle::Swirl => "swirl",
+        };
+        let kagome_style = match self.grid.kagome_style {
+            KagomeStyle::Classic => "classic",
+            KagomeStyle::Aperture => "aperture",
+            KagomeStyle::Pinwheel => "pinwheel",
+            KagomeStyle::Star => "star",
+            KagomeStyle::Shutter => "shutter",
+        };
+        let kumiko_style = match self.grid.kumiko_style {
+            KumikoStyle::Classic => "classic",
+            KumikoStyle::Crystal => "crystal",
+        };
+        let y_chevron_style = match self.grid.y_chevron_style {
+            YChevronStyle::Classic => "classic",
+            YChevronStyle::Pinwheel => "pinwheel",
+            YChevronStyle::Star => "star",
+            YChevronStyle::Arrow => "arrow",
         };
         let voronoi_style = match self.grid.voronoi_style {
             VoronoiStyle::Classic => "classic",
@@ -627,6 +894,12 @@ impl Params {
             ConcentricStyle::Classic => "classic",
             ConcentricStyle::SpiderWeb => "spider_web",
             ConcentricStyle::Wormhole => "wormhole",
+            ConcentricStyle::Twisted => "twisted",
+        };
+        let leaf_vein_style = match self.grid.leaf_vein_style {
+            LeafVeinStyle::Classic => "classic",
+            LeafVeinStyle::Foliage => "foliage",
+            LeafVeinStyle::Palm => "palm",
         };
         match self.grid.shape {
             CellShape::Polygon => {
@@ -641,25 +914,46 @@ impl Params {
                 }
                 m.insert("size".into(), json!(self.grid.size));
             }
-            CellShape::Quatrefoil => {
-                m.insert("quatrefoil_style".into(), json!(quatrefoil_style));
-                if self.grid.quatrefoil_style == QuatrefoilStyle::Classic {
+            CellShape::Clover => {
+                m.insert("clover_style".into(), json!(clover_style));
+                if self.grid.clover_style == CloverStyle::Classic {
                     m.insert("dot_grid".into(), json!(dot_grid));
                 }
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Slot => {
                 m.insert("slot_layout".into(), json!(dot_grid));
-                m.insert("end_style".into(), json!(end_style));
+                if !matches!(self.grid.dot_grid, DotGrid::Weave | DotGrid::Lattice) {
+                    m.insert("end_style".into(), json!(end_style));
+                }
                 m.insert("slot_ratio".into(), json!(self.grid.slot_ratio));
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Stripe => {
-                m.insert("end_style".into(), json!(end_style));
+                m.insert("stripe_style".into(), json!(stripe_style));
+                match self.grid.stripe_style {
+                    StripeStyle::Classic => {
+                        m.insert("end_style".into(), json!(end_style));
+                    }
+                    StripeStyle::Chevron => {
+                        m.insert("slot_ratio".into(), json!(self.grid.slot_ratio));
+                    }
+                    StripeStyle::Wave | StripeStyle::WaveAlt => {
+                        m.insert("slot_ratio".into(), json!(self.grid.slot_ratio));
+                        m.insert("wave_amplitude".into(), json!(self.grid.wave_amplitude));
+                        m.insert("end_style".into(), json!(end_style));
+                    }
+                }
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Seigaiha => {
-                m.insert("rings".into(), json!(self.grid.rings));
+                m.insert("seigaiha_style".into(), json!(seigaiha_style));
+                if matches!(
+                    self.grid.seigaiha_style,
+                    SeigaihaStyle::Classic | SeigaihaStyle::Fountain | SeigaihaStyle::Plume
+                ) {
+                    m.insert("rings".into(), json!(self.grid.rings));
+                }
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::IsometricCube => {
@@ -682,8 +976,11 @@ impl Params {
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::LeafVein => {
-                m.insert("seed".into(), json!(self.grid.seed));
-                m.insert("irregularity".into(), json!(self.grid.irregularity));
+                m.insert("leaf_vein_style".into(), json!(leaf_vein_style));
+                if self.grid.leaf_vein_style != LeafVeinStyle::Palm {
+                    m.insert("seed".into(), json!(self.grid.seed));
+                    m.insert("irregularity".into(), json!(self.grid.irregularity));
+                }
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::Concentric => {
@@ -693,9 +990,30 @@ impl Params {
                 m.insert("hub_diameter".into(), json!(self.grid.hub_diameter));
             }
             CellShape::Square => {
-                m.insert("stripes".into(), json!(self.grid.cube_stripes));
-                if self.grid.cube_stripes > 1 {
-                    m.insert("end_style".into(), json!(end_style));
+                m.insert("square_style".into(), json!(square_style));
+                if matches!(
+                    self.grid.square_style,
+                    SquareStyle::Pinwheel
+                        | SquareStyle::Lattice
+                        | SquareStyle::Fretwork
+                        | SquareStyle::Mosaic
+                        | SquareStyle::Kite
+                        | SquareStyle::Bowtie
+                ) {
+                    m.insert("square_ratio".into(), json!(self.grid.square_ratio));
+                } else if matches!(
+                    self.grid.square_style,
+                    SquareStyle::TicTacToe | SquareStyle::Sudoku
+                ) {
+                    m.insert("empty_ratio".into(), json!(self.grid.empty_ratio));
+                    m.insert("seed".into(), json!(self.grid.seed));
+                } else if self.grid.square_style == SquareStyle::Deco {
+                    m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                } else if self.grid.square_style == SquareStyle::Classic {
+                    m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                    if self.grid.cube_stripes > 1 {
+                        m.insert("end_style".into(), json!(end_style));
+                    }
                 }
                 m.insert("size".into(), json!(self.grid.size));
             }
@@ -707,7 +1025,11 @@ impl Params {
                 m.insert("diamond_style".into(), json!(diamond_style));
                 if matches!(
                     self.grid.diamond_style,
-                    DiamondStyle::Interlaced | DiamondStyle::Chevron | DiamondStyle::Bracketed
+                    DiamondStyle::Interlaced
+                        | DiamondStyle::Chevron
+                        | DiamondStyle::Bracketed
+                        | DiamondStyle::Weave
+                        | DiamondStyle::Twill
                 ) {
                     m.insert("diamond_ratio".into(), json!(self.grid.diamond_ratio));
                 } else if self.grid.diamond_style == DiamondStyle::Plaid {
@@ -722,7 +1044,22 @@ impl Params {
                 }
                 m.insert("size".into(), json!(self.grid.size));
             }
-            CellShape::Kumiko | CellShape::Kagome | CellShape::YChevron => {
+            CellShape::Kagome => {
+                m.insert("kagome_style".into(), json!(kagome_style));
+                if matches!(
+                    self.grid.kagome_style,
+                    KagomeStyle::Aperture | KagomeStyle::Pinwheel | KagomeStyle::Shutter
+                ) {
+                    m.insert("kagome_ratio".into(), json!(self.grid.kagome_ratio));
+                }
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::Kumiko => {
+                m.insert("kumiko_style".into(), json!(kumiko_style));
+                m.insert("size".into(), json!(self.grid.size));
+            }
+            CellShape::YChevron => {
+                m.insert("y_chevron_style".into(), json!(y_chevron_style));
                 m.insert("size".into(), json!(self.grid.size));
             }
         }

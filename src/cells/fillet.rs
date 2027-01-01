@@ -211,7 +211,7 @@ pub fn apply_corner_radius(cells: &mut [CellCandidate], spec: &GridSpec) {
 }
 
 /// Exact 2D area (mm²) of a cell candidate, accounting for circular arcs in `Circle`,
-/// `Slot`, `Quatrefoil`, and bulge-encoded `arc_outline`.
+/// `Slot`, `Clover`, and bulge-encoded `arc_outline`.
 pub fn cell_area(cell: &CellCandidate) -> f64 {
     match cell.kind {
         CellKind::Circle => {
@@ -230,7 +230,7 @@ pub fn cell_area(cell: &CellCandidate) -> f64 {
                 0.
             }
         }
-        CellKind::Quatrefoil => {
+        CellKind::Clover => {
             let r = cell.diameter * 0.25;
             if r.is_finite() && r > 0. {
                 (4. + 2. * PI) * r * r

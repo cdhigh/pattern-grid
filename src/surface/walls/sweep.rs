@@ -584,7 +584,7 @@ fn patches(
             let mut cell = std::mem::take(&mut it.cell);
             if !matches!(
                 cell.kind,
-                CellKind::Circle | CellKind::Slot | CellKind::Quatrefoil
+                CellKind::Circle | CellKind::Slot | CellKind::Clover
             ) {
                 if cell.vertices.len() < 3 {
                     let sides = if cell.sides == 0 { 6 } else { cell.sides };

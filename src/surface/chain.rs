@@ -1004,6 +1004,7 @@ fn build_chain(
                 kind,
                 domain: local_domain,
                 wrap_width: None,
+                full_turn_bands: false,
                 max_emboss_depth,
                 extrude_sweep_distance: sweep,
                 plane_clearance: clearance,
@@ -1013,6 +1014,7 @@ fn build_chain(
                 ops: None,
                 cut_to: None,
                 face_pick_point: strip.face_pick_point,
+                cyl_meta: None,
             },
         ));
     }

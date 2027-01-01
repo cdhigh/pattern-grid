@@ -8,6 +8,7 @@ pub(super) fn generate(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
     match spec.concentric_style {
         ConcentricStyle::SpiderWeb => return generate_spider_web(domain, spec, margin),
         ConcentricStyle::Wormhole => return generate_wormhole(domain, spec, margin),
+        ConcentricStyle::Twisted => return generate_twisted(domain, spec, margin),
         ConcentricStyle::Classic => {}
     }
     let center = spec.anchor_uv.unwrap_or([
@@ -243,9 +244,8 @@ fn generate_spider_web(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Ce
             let (sb, cb) = bisector.sin_cos();
             let to_world = |[lx, ly]: Vec2| add2(center, [lx * cb - ly * sb, lx * sb + ly * cb]);
 
-            let mut vertices = Vec::with_capacity(
-                out_samples + 2 + inner_info.map_or(1, |(_, _, _, _, s)| s + 1),
-            );
+            let mut vertices =
+                Vec::with_capacity(out_samples + 2 + inner_info.map_or(1, |(_, _, _, _, s)| s + 1));
             for n in 0..=out_samples {
                 let a = PI + phi_out - (2. * phi_out) * (n as f64 / out_samples as f64);
                 let (s, c) = a.sin_cos();
@@ -394,17 +394,17 @@ fn offset_arc_side(a: Vec2, m: Vec2, b: Vec2, half_web: f64) -> Option<OffsetCur
 fn intersect_offset_curves(c1: OffsetCurve, c2: OffsetCurve, hint: Vec2) -> Option<Vec2> {
     let mut cands = [None; 2];
     match (c1, c2) {
-        (
-            OffsetCurve::Line { p: p1, n_left: n1 },
-            OffsetCurve::Line { p: p2, n_left: n2 },
-        ) => {
+        (OffsetCurve::Line { p: p1, n_left: n1 }, OffsetCurve::Line { p: p2, n_left: n2 }) => {
             let det = n1[0] * n2[1] - n1[1] * n2[0];
             if det.abs() <= 1e-9 {
                 return None;
             }
             let r1 = dot2(p1, n1);
             let r2 = dot2(p2, n2);
-            cands[0] = Some([(r1 * n2[1] - n1[1] * r2) / det, (n1[0] * r2 - r1 * n2[0]) / det]);
+            cands[0] = Some([
+                (r1 * n2[1] - n1[1] * r2) / det,
+                (n1[0] * r2 - r1 * n2[0]) / det,
+            ]);
         }
         (
             OffsetCurve::Circle {
@@ -640,7 +640,12 @@ fn generate_wormhole(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cell
     let max_bands = (MAX_CANDIDATES / spec.spokes).max(1);
     let n_bands = (((phi_end - phi_start) / dphi).ceil().max(1.) as usize).min(max_bands);
 
-    let to_world = |[lx, ly]: Vec2| add2(center, [lx * ca_rot - ly * sa_rot, lx * sa_rot + ly * ca_rot]);
+    let to_world = |[lx, ly]: Vec2| {
+        add2(
+            center,
+            [lx * ca_rot - ly * sa_rot, lx * sa_rot + ly * ca_rot],
+        )
+    };
     let mut cells = Vec::new();
 
     for bi in 0..n_bands {
@@ -670,15 +675,33 @@ fn generate_wormhole(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cell
                 Some(pt2)
             };
 
-            let Some(c0) = eval_centerline(p0, t0) else { continue };
-            let Some(m01) = eval_centerline(p0, tm) else { continue };
-            let Some(c1) = eval_centerline(p0, t1) else { continue };
-            let Some(m12) = eval_centerline(pm, t1) else { continue };
-            let Some(c2) = eval_centerline(p1, t1) else { continue };
-            let Some(m23) = eval_centerline(p1, tm) else { continue };
-            let Some(c3) = eval_centerline(p1, t0) else { continue };
-            let Some(m30) = eval_centerline(pm, t0) else { continue };
-            let Some(mid_pt) = eval_centerline(pm, tm) else { continue };
+            let Some(c0) = eval_centerline(p0, t0) else {
+                continue;
+            };
+            let Some(m01) = eval_centerline(p0, tm) else {
+                continue;
+            };
+            let Some(c1) = eval_centerline(p0, t1) else {
+                continue;
+            };
+            let Some(m12) = eval_centerline(pm, t1) else {
+                continue;
+            };
+            let Some(c2) = eval_centerline(p1, t1) else {
+                continue;
+            };
+            let Some(m23) = eval_centerline(p1, tm) else {
+                continue;
+            };
+            let Some(c3) = eval_centerline(p1, t0) else {
+                continue;
+            };
+            let Some(m30) = eval_centerline(pm, t0) else {
+                continue;
+            };
+            let Some(mid_pt) = eval_centerline(pm, tm) else {
+                continue;
+            };
 
             // Quick domain bounding and minimum-span rejection before arc offsetting.
             let b8 = bounds(&[c0, m01, c1, m12, c2, m23, c3, m30]);
@@ -803,6 +826,157 @@ fn generate_wormhole(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cell
                 ..Default::default()
             });
         }
+    }
+    cells
+}
+
+/// Exact inward offset of a CCW triangle `(p0, p1, p2)` by perpendicular distance `half_web`
+/// on all three edges. Because every triangle's inset is homothetic around its incenter, the
+/// resulting rib thickness across every shared polygon edge is exact `web`.
+fn inset_triangle(p0: Vec2, p1: Vec2, p2: Vec2, half_web: f64) -> Option<([Vec2; 3], Vec2, f64)> {
+    let a = len2(sub2(p2, p1));
+    let b = len2(sub2(p0, p2));
+    let c = len2(sub2(p1, p0));
+    let perim = a + b + c;
+    if perim <= 1e-9 {
+        return None;
+    }
+    let area2 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+    if area2 <= 1e-9 {
+        return None;
+    }
+    let r_in = area2 / perim;
+    let clear_r = r_in - half_web;
+    if 2. * clear_r < MIN_OPENING - 1e-6 {
+        return None;
+    }
+    let incenter = [
+        (a * p0[0] + b * p1[0] + c * p2[0]) / perim,
+        (a * p0[1] + b * p1[1] + c * p2[1]) / perim,
+    ];
+    let scale = clear_r / r_in;
+    let shift = |p: Vec2| {
+        [
+            incenter[0] + (p[0] - incenter[0]) * scale,
+            incenter[1] + (p[1] - incenter[1]) * scale,
+        ]
+    };
+    Some(([shift(p0), shift(p1), shift(p2)], incenter, 2. * clear_r))
+}
+
+/// Twisted concentric pursuit polygons (`ConcentricStyle::Twisted`, default 4 spokes =
+/// Twisted Concentric Squares). Nested N-gons spiral inward with constant pursuit twist
+/// `delta` derived from `ring_spacing`, carving N congruent triangular openings per layer
+/// separated by exact constant `web` ribs down to `hub_diameter`.
+fn generate_twisted(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
+    let n = spec.spokes;
+    if n < 3 {
+        return vec![];
+    }
+    let gap = spec.ring_spacing - spec.web;
+    if gap < MIN_OPENING - 1e-9 {
+        return vec![];
+    }
+    let center = spec.anchor_uv.unwrap_or([
+        (domain.u_min + domain.u_max) * 0.5,
+        (domain.v_min + domain.v_max) * 0.5,
+    ]);
+    let step = TAU / n as f64;
+    let alpha = PI / n as f64;
+    let ca = alpha.cos();
+    let half_web = spec.web * 0.5;
+    // Offset by `alpha` so N=4 at `angle_deg = 0` has axis-aligned horizontal/vertical edges.
+    let ang0 = radians(spec.angle_deg) + alpha;
+
+    let r_inset_outer = if spec.anchor_uv.is_some() && spec.clip != CellClip::Whole {
+        let du = (domain.u_max - center[0])
+            .abs()
+            .max((center[0] - domain.u_min).abs());
+        let dv = (domain.v_max - center[1])
+            .abs()
+            .max((center[1] - domain.v_min).abs());
+        du.hypot(dv) / ca
+    } else {
+        let left = (center[0] - domain.u_min - margin).max(0.);
+        let right = (domain.u_max - center[0] - margin).max(0.);
+        let bot = (center[1] - domain.v_min - margin).max(0.);
+        let top = (domain.v_max - center[1] - margin).max(0.);
+        let mut r_fit = f64::INFINITY;
+        for k in 0..n {
+            let (s, c) = (ang0 + k as f64 * step).sin_cos();
+            if c > 1e-9 {
+                r_fit = r_fit.min(right / c);
+            } else if c < -1e-9 {
+                r_fit = r_fit.min(left / -c);
+            }
+            if s > 1e-9 {
+                r_fit = r_fit.min(top / s);
+            } else if s < -1e-9 {
+                r_fit = r_fit.min(bot / -s);
+            }
+        }
+        r_fit
+    };
+    if !r_inset_outer.is_finite() || r_inset_outer * ca <= MIN_OPENING {
+        return vec![];
+    }
+
+    let r0 = r_inset_outer + half_web / ca;
+    let apothem0 = r0 * ca;
+    let hub_r = spec.hub_diameter * 0.5;
+    if apothem0 - half_web <= hub_r + MIN_OPENING {
+        return vec![];
+    }
+
+    // Derive self-similar pursuit twist `delta` from `ring_spacing / apothem0`,
+    // bounded to keep every spiral layer crisp and chiral.
+    let delta_min = (0.14 * alpha).min(radians(7.0));
+    let delta_max = 0.55 * alpha;
+    let ratio_target = ((apothem0 - spec.ring_spacing) / apothem0).clamp(ca + 1e-4, 0.995);
+    let delta = (alpha - (ca / ratio_target).clamp(-1., 1.).acos()).clamp(delta_min, delta_max);
+    let shrink = ca / (alpha - delta).cos();
+
+    let max_bands = (MAX_CANDIDATES / n).max(1);
+    let mut cells = Vec::with_capacity(n * 16);
+    let mut r_cur = r0;
+    let mut ang = ang0;
+    let mut outer_v = Vec::with_capacity(n);
+    let mut inner_v = Vec::with_capacity(n);
+
+    for _ in 0..max_bands {
+        let r_next = r_cur * shrink;
+        if r_next * ca < hub_r - 1e-6 {
+            break;
+        }
+        outer_v.clear();
+        inner_v.clear();
+        for k in 0..n {
+            outer_v.push(polar(center, r_cur, ang + k as f64 * step));
+            inner_v.push(polar(center, r_next, ang + delta + k as f64 * step));
+        }
+        let mut added = 0usize;
+        for k in 0..n {
+            let Some((tri, tri_center, clear_d)) =
+                inset_triangle(outer_v[k], inner_v[k], inner_v[(k + n - 1) % n], half_web)
+            else {
+                continue;
+            };
+            let vertices = tri.to_vec();
+            cells.push(CellCandidate {
+                center: tri_center,
+                diameter: clear_d,
+                outer_radius: radius_sq(&vertices, tri_center).sqrt(),
+                sides: 3,
+                vertices,
+                ..Default::default()
+            });
+            added += 1;
+        }
+        if added == 0 {
+            break;
+        }
+        r_cur = r_next;
+        ang += delta;
     }
     cells
 }
@@ -987,9 +1161,17 @@ mod tests {
             ..Default::default()
         };
         let raw = generate(domain, &spec, 2.0);
-        assert!(raw.len() > 100, "expected >100 wormhole cells, got {}", raw.len());
+        assert!(
+            raw.len() > 100,
+            "expected >100 wormhole cells, got {}",
+            raw.len()
+        );
         for c in &raw {
-            assert_eq!(c.arc_outline.len(), 4, "each wormhole opening uses 4 exact arcs");
+            assert_eq!(
+                c.arc_outline.len(),
+                4,
+                "each wormhole opening uses 4 exact arcs"
+            );
             assert!(poly_area2(&c.vertices) > 0., "strictly CCW");
             assert!(point_in_poly2(&c.vertices, c.center));
             assert!(c.arc_outline.iter().all(|(_, b)| b.abs() < 1.0));
@@ -1007,7 +1189,8 @@ mod tests {
                     continue;
                 }
                 assert!(
-                    !point_in_poly2(&b.vertices, a.center) && !point_in_poly2(&a.vertices, b.center),
+                    !point_in_poly2(&b.vertices, a.center)
+                        && !point_in_poly2(&a.vertices, b.center),
                     "overlapping wormhole cells {i} and {j}"
                 );
                 for &p in &a.vertices {
@@ -1046,5 +1229,94 @@ mod tests {
             false,
         );
         assert!(rot_clipped.len() > 80);
+    }
+
+    #[test]
+    fn twisted_emits_exact_web_pursuit_polygons_with_cn_symmetry_fillet_and_bounds() {
+        let domain = Domain2D {
+            u_min: -30.,
+            u_max: 30.,
+            v_min: -30.,
+            v_max: 30.,
+        };
+        let outer = [[-30., -30.], [30., -30.], [30., 30.], [-30., 30.]];
+        for &spokes in &[3usize, 4, 6, 8] {
+            let web = 1.5;
+            let margin = 1.5;
+            let spec = GridSpec {
+                shape: CellShape::Concentric,
+                concentric_style: ConcentricStyle::Twisted,
+                spokes,
+                ring_spacing: 5.0,
+                hub_diameter: 6.0,
+                web,
+                corner_radius: 0.3,
+                ..Default::default()
+            };
+            assert!(spec.supports_corner_radius());
+            assert!(spec.supports_corner_style());
+            let raw = generate(domain, &spec, margin);
+            assert!(
+                raw.len() >= spokes * 3 && raw.len().is_multiple_of(spokes),
+                "spokes={spokes}: got {} cells",
+                raw.len()
+            );
+
+            // Every triangle fits strictly inside `[u_min+margin, u_max-margin] x [v_min+margin, v_max-margin]`.
+            let limit = 30.0 - margin + 1e-5;
+            let mut min_gap = f64::INFINITY;
+            for i in 0..raw.len() {
+                assert_eq!(raw[i].vertices.len(), 3);
+                assert!(poly_area2(&raw[i].vertices) > 0.05);
+                assert!(point_in_poly2(&raw[i].vertices, raw[i].center));
+                for &[x, y] in &raw[i].vertices {
+                    assert!(
+                        x.abs() <= limit && y.abs() <= limit,
+                        "spokes={spokes}: vertex ({x}, {y}) exceeded limit {limit}"
+                    );
+                }
+                for j in (i + 1)..raw.len() {
+                    for &p in &raw[i].vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&raw[j].vertices, p));
+                    }
+                    for &p in &raw[j].vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&raw[i].vertices, p));
+                    }
+                }
+            }
+            assert!(
+                (min_gap - web).abs() < 1e-5,
+                "twisted spokes={spokes}: min_gap={min_gap} vs web={web}"
+            );
+
+            // Exact CN rotational symmetry around (0, 0).
+            let (sn, cn) = (TAU / spokes as f64).sin_cos();
+            for c in &raw {
+                let target = [
+                    c.center[0] * cn - c.center[1] * sn,
+                    c.center[0] * sn + c.center[1] * cn,
+                ];
+                assert!(
+                    raw.iter().any(|o| dist_sq2(o.center, target) < 1e-4),
+                    "spokes={spokes}: missing CN partner for {:?}",
+                    c.center
+                );
+            }
+
+            // Boundary clip + Fillet/Chamfer produce valid positive-area contours.
+            for corner_style in [CornerStyle::Fillet, CornerStyle::Chamfer] {
+                let cs = GridSpec {
+                    corner_style,
+                    ..spec
+                };
+                let mut clipped =
+                    clip_cells_to_boundary(raw.clone(), &outer, &[], &cs, margin, false);
+                assert_eq!(clipped.len(), raw.len());
+                apply_corner_radius(&mut clipped, &cs);
+                for c in &clipped {
+                    assert!(cell_area(c) > 0.05);
+                }
+            }
+        }
     }
 }

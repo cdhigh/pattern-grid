@@ -519,6 +519,51 @@ fn cone_stripes_uses_single_meridian_rib_and_circular_pattern() {
         );
         assert!((pat.angle_deg - 360.).abs() < 1e-6);
     }
+
+    // 90-degree horizontal stripes on a complete cone use a single 360-degree revolve op
+    // with meridian cross-sections strictly clear of the cone axis.
+    for mode in ["cut", "raised"] {
+        let p = Params::parse(
+            &json!({
+                "faces": [{"body": "cap", "name": "cap_wall"}],
+                "shape": "stripe",
+                "angle": 90.0,
+                "mode": mode,
+                "size": 1.5,
+                "web": 1.5,
+                "depth": 1.5,
+                "margin": 1.5
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut runtime = Classifier;
+        let mut host = Host::new(&mut runtime);
+        let mut ctx = Context {
+            host: &mut host,
+            slices: vec![],
+            refs: Default::default(),
+        };
+        let plan = cone(&mut ctx, &input, &p).unwrap();
+        let ops = plan.ops.unwrap();
+        assert_eq!(ops.len(), 1, "{mode}");
+        let rev = ops[0].revolve.expect("expected full-turn revolve op");
+        assert!((rev.angle_deg - 360.).abs() < 1e-6, "{mode}");
+        assert!(rev.surface_area > 100., "{mode}");
+        assert!(
+            ops[0].cells.len() >= 5,
+            "{mode}: got {}",
+            ops[0].cells.len()
+        );
+        for c in &ops[0].cells {
+            assert_eq!(c.vertices.len(), 4);
+            assert!(
+                c.vertices.iter().all(|&[x, _]| x >= 0.2),
+                "{mode}: revolve vertex too close to axis: {:?}",
+                c.vertices
+            );
+        }
+    }
 }
 
 #[test]

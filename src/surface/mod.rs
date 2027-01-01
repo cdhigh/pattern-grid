@@ -41,6 +41,13 @@ pub struct CircularPattern {
     pub count: usize,
     pub angle_deg: f64,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct RevolveOp {
+    pub origin: Vec3,
+    pub dir: Vec3,
+    pub angle_deg: f64,
+    pub surface_area: f64,
+}
 #[derive(Clone, Debug)]
 pub struct RingOp {
     pub plane: Plane,
@@ -51,6 +58,9 @@ pub struct RingOp {
     pub raised_start_offset: f64,
     pub raised_distance: f64,
     pub circular_pattern: Option<CircularPattern>,
+    pub revolve: Option<RevolveOp>,
+    /// True when this op runs `solid.emboss` (e.g. a split wide-profile cylinder batch).
+    pub emboss: bool,
 }
 impl Default for RingOp {
     fn default() -> Self {
@@ -63,8 +73,20 @@ impl Default for RingOp {
             raised_start_offset: 0.,
             raised_distance: 0.,
             circular_pattern: None,
+            revolve: None,
+            emboss: false,
         }
     }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct CylEmbossMeta {
+    pub origin: Vec3,
+    pub axis: Vec3,
+    pub radial: Vec3,
+    pub tangent: Vec3,
+    pub radius: f64,
+    pub convex: bool,
+    pub full: bool,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -83,6 +105,7 @@ pub struct Plan {
     pub kind: Kind,
     pub domain: Domain2D,
     pub wrap_width: Option<f64>,
+    pub full_turn_bands: bool,
     pub max_emboss_depth: Option<f64>,
     pub extrude_sweep_distance: f64,
     pub plane_clearance: f64,
@@ -93,6 +116,14 @@ pub struct Plan {
     pub ops: Option<Vec<RingOp>>,
     pub cut_to: Option<Vec3>,
     pub face_pick_point: Vec3,
+    pub cyl_meta: Option<CylEmbossMeta>,
+}
+impl Plan {
+    pub fn is_multi_extrude(&self) -> bool {
+        self.ops
+            .as_ref()
+            .is_some_and(|ops| ops.iter().any(|op| !op.emboss))
+    }
 }
 impl Default for Plan {
     fn default() -> Self {
@@ -101,6 +132,7 @@ impl Default for Plan {
             kind: Kind::Plane,
             domain: Domain2D::default(),
             wrap_width: None,
+            full_turn_bands: false,
             max_emboss_depth: None,
             extrude_sweep_distance: 0.,
             plane_clearance: 2.5,
@@ -110,6 +142,7 @@ impl Default for Plan {
             ops: None,
             cut_to: None,
             face_pick_point: [0.; 3],
+            cyl_meta: None,
         }
     }
 }
@@ -455,6 +488,7 @@ pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
     } else {
         BTreeMap::new()
     };
+    let has_chain = !chain_plans.is_empty();
 
     let mut prepared = Vec::with_capacity(resolved.len());
     for (idx, entry) in resolved.into_iter().enumerate() {
@@ -533,13 +567,22 @@ pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
             ));
             cap_center(&mut plan.cells, plan.domain, params.max_cells);
         }
-        if !from_chain {
+        if !from_chain && !plan.full_turn_bands {
             apply_corner_radius(&mut plan.cells, &params.grid);
             if let Some(ops) = plan.ops.as_mut() {
                 for op in ops {
-                    apply_corner_radius(&mut op.cells, &params.grid);
+                    if op.revolve.is_none() {
+                        apply_corner_radius(&mut op.cells, &params.grid);
+                    }
                 }
             }
+        }
+        if plan.kind == Kind::Cylinder
+            && !params.straight
+            && !plan.full_turn_bands
+            && plan.ops.is_none()
+        {
+            analytic::split_wide_cylinder_emboss(&mut plan, params);
         }
         let region_area: f64 = ctx.refs.regions.iter().map(|r| r.area_mm2).sum();
         let keepout_area: f64 = ctx.refs.keepouts.iter().map(|k| k.area_mm2).sum();
@@ -558,7 +601,7 @@ pub fn prepare(host: &mut Host, params: &Params) -> Result<Vec<Prepared>> {
     }
     // When unwrapping bend chains, run curved emboss faces before adjacent planar extrudes so
     // `solid.emboss` always wraps onto pristine un-chopped fillet faces before tangent cuts overlap.
-    if params.unwrap_bends && prepared.len() >= 2 {
+    if has_chain && prepared.len() >= 2 {
         prepared.sort_by_key(|p| usize::from(p.plan.kind != Kind::Cylinder));
     }
     Ok(prepared)
@@ -789,7 +832,9 @@ fn filter_cells_by_classify(
     map: impl Fn(Vec2) -> Option<Vec3>,
     margin: f64,
 ) -> Result<Vec<CellCandidate>> {
-    let whole_seigaiha = spec.shape == CellShape::Seigaiha && spec.clip == CellClip::Whole;
+    let whole_seigaiha = spec.shape == CellShape::Seigaiha
+        && !spec.is_flame_seigaiha()
+        && spec.clip == CellClip::Whole;
     let seigaiha_expected = if whole_seigaiha {
         seigaiha_fan_count(&candidates)
     } else {

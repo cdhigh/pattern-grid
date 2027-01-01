@@ -159,13 +159,13 @@ fn vertex(out: &mut String, [x, y]: [i64; 2]) {
 
 fn append(out: &mut String, buf: &mut Vec<[i64; 2]>, cell: CellCandidate) {
     let r = cell.diameter
-        * if cell.kind == CellKind::Quatrefoil {
+        * if cell.kind == CellKind::Clover {
             0.25
         } else {
             0.5
         };
     match cell.kind {
-        CellKind::Circle | CellKind::Slot | CellKind::Quatrefoil => {
+        CellKind::Circle | CellKind::Slot | CellKind::Clover => {
             if !r.is_finite() || r <= 1e-4 {
                 return;
             }
@@ -281,8 +281,8 @@ mod tests {
     }
 
     #[test]
-    fn slots_and_quatrefoils_have_exact_arcs() {
-        for (shape, arcs) in [(CellShape::Slot, 2), (CellShape::Quatrefoil, 4)] {
+    fn slots_and_clovers_have_exact_arcs() {
+        for (shape, arcs) in [(CellShape::Slot, 2), (CellShape::Clover, 4)] {
             let c = build_single_cell(
                 [0.; 2],
                 &GridSpec {

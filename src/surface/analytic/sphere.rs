@@ -237,7 +237,7 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 ..spec
             };
             let patch_margin = margin.max(s.web * 0.5);
-            let mut cells = if s.shape == CellShape::Stripe {
+            let mut cells = if s.is_span_stripe() {
                 rectangular(centered(half, half), &s, patch_margin, false)
             } else {
                 generate_cells(centered(half, half), &s, patch_margin)
@@ -260,10 +260,8 @@ pub(in crate::surface) fn sphere(ctx: &mut Context, i: &FaceInput, p: &Params) -
                 // A bounding circle around one sector, stripe, or curved leaf cell can extend past it.
                 if !s.is_gradient()
                     && !s.is_packed()
-                    && !matches!(
-                        s.shape,
-                        CellShape::Concentric | CellShape::Stripe | CellShape::LeafVein
-                    )
+                    && !s.is_span_stripe()
+                    && !matches!(s.shape, CellShape::Concentric | CellShape::LeafVein)
                 {
                     cells.retain(|c| within(c, half, half));
                 }

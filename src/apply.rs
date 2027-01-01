@@ -86,7 +86,7 @@ fn validate_surface_options(p: &Params, faces: &[Prepared]) -> Result<()> {
     let has_taper = p.taper_deg.abs() > 1e-9;
     for data in faces {
         let plan = &data.plan;
-        let multi = plan.ops.is_some();
+        let multi = plan.is_multi_extrude();
         if p.invert && (multi || plan.kind != Kind::Plane) {
             return Err(invalid(
                 "invert",
@@ -156,6 +156,7 @@ fn validate_surface_options(p: &Params, faces: &[Prepared]) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_feature(
     host: &mut Host,
     p: &Params,
@@ -179,7 +180,25 @@ fn apply_feature(
     let mut through_all = false;
     let mut to_next = false;
 
-    if let Some(op) = op {
+    if let Some(op) = op.filter(|op| !op.emboss) {
+        if let Some(rev) = op.revolve {
+            let operation = match p.mode {
+                PatternMode::Cut => "cut",
+                PatternMode::Raised => "join",
+                PatternMode::NewBody => "new_body",
+            };
+            let mut args = json!({
+                "sketch": sketch,
+                "axis": { "origin": rev.origin, "dir": rev.dir },
+                "angle": round_num(rev.angle_deg),
+                "operation": operation,
+            });
+            if p.mode != PatternMode::NewBody {
+                args["targets"] = json!([face.body]);
+            }
+            feature(host, ids, created_bodies, "solid.revolve", args)?;
+            return Ok(1);
+        }
         if p.raised {
             distance = Some(op.raised_distance);
             offset = (op.raised_start_offset > 0.).then_some(-op.raised_start_offset);
@@ -377,8 +396,12 @@ fn try_emit_batch(
         depth_nudge,
     ) {
         Ok(repeat) => {
-            let area: f64 = cells.iter().map(cell_area).sum();
-            Ok(Some((cells.len().min(drawn) * repeat, area * repeat as f64)))
+            let area = if let Some(rev) = op_ref.and_then(|o| o.revolve) {
+                rev.surface_area
+            } else {
+                cells.iter().map(cell_area).sum::<f64>() * repeat as f64
+            };
+            Ok(Some((cells.len().min(drawn) * repeat, area)))
         }
         Err(err) => {
             sketches.truncate(sk_mark);
@@ -507,7 +530,7 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
             point: Some(data.plan.face_pick_point),
             name: Some(data.face.clone()),
         };
-        let multi = data.plan.ops.is_some();
+        let multi = data.plan.is_multi_extrude();
         let ops = data.plan.ops.take().unwrap_or_else(|| {
             vec![RingOp {
                 plane: data.plan.plane,
@@ -536,12 +559,12 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
                     }
                 }
             }
-            let op_ref = multi.then_some(&op);
-            let is_extrude = multi || p.straight || data.plan.kind == Kind::Plane;
+            let op_ref = (multi && !op.emboss).then_some(&op);
+            let is_extrude = (multi && !op.emboss) || p.straight || data.plan.kind == Kind::Plane;
             let can_recover = is_extrude
                 && !p.invert
                 && p.mode != PatternMode::NewBody
-                && op_ref.is_none_or(|o| o.circular_pattern.is_none());
+                && op_ref.is_none_or(|o| o.circular_pattern.is_none() && o.revolve.is_none());
             match try_emit_batch(
                 host,
                 p,
@@ -664,10 +687,16 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
             resolved_faces.push(face_ref);
             let free = data.plan.kind == Kind::Freeform;
             let extrude = p.straight || data.plan.kind == Kind::Plane;
-            let method = match (multi, free, extrude) {
-                (true, true, _) => "banded_extrude",
-                (true, false, _) => "multi_ring_extrude",
-                (false, _, true) => "extrude",
+            let is_revolve = data
+                .plan
+                .ops
+                .as_ref()
+                .is_some_and(|ops| ops.iter().any(|o| o.revolve.is_some()));
+            let method = match (is_revolve, multi, free, extrude) {
+                (true, _, _, _) => "revolve",
+                (false, true, true, _) => "banded_extrude",
+                (false, true, false, _) => "multi_ring_extrude",
+                (false, false, _, true) => "extrude",
                 _ => "emboss",
             };
             let face_open_pct = if data.face_area > 1e-6 {

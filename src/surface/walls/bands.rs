@@ -389,7 +389,11 @@ impl Surface<'_> {
                             } else {
                                 self.frame.at(p, base)
                             };
-                            !caps.iter().any(|cap| cap.grazes(top, bottom, pad))
+                            !caps.iter().any(|cap| {
+                                // Acute back-facing bevels (dot(n_cap, n_surf) < -0.35) act as
+                                // clean exit faces on thin tapered edges rather than side grazes.
+                                dot3(cap.local.basis.z, n) >= -0.35 && cap.grazes(top, bottom, pad)
+                            })
                         })
                 })
                 .collect();
@@ -621,7 +625,11 @@ impl Surface<'_> {
                 if let Some(i) = r.into_iter().find(|&i| dense.get(i).is_some_and(solid)) {
                     let lo = r_samples[i];
                     let expand = i == start;
-                    let hi = if expand { lo + initial } else { r_samples[i - 1] };
+                    let hi = if expand {
+                        lo + initial
+                    } else {
+                        r_samples[i - 1]
+                    };
                     recovered.push((cell, lo, hi, expand));
                 } else {
                     still_missed.push(cell);
@@ -782,7 +790,7 @@ impl Surface<'_> {
         mut probes: Vec<Probe>,
         limits: (f64, f64),
     ) -> Result<Vec<Probe>> {
-        let entry = (params.depth * 0.35).clamp(0.5, 0.8);
+        let entry = (params.depth * 0.25).clamp(0.25, 0.55);
         let min_deep = params.depth.max(1.5);
         let stride = if params.raised { 2 } else { 3 };
         let max = match probes.len() {
@@ -800,8 +808,8 @@ impl Surface<'_> {
             let cp = pc.cell.check_points();
             let take = cp.len().min(max);
             let n = self.local_normal(pc.gradient);
-            let tilted = !pc.samples.is_empty()
-                || dot3(n, self.frame.basis.z) < 14.0_f64.to_radians().cos();
+            let tilted =
+                !pc.samples.is_empty() || dot3(n, self.frame.basis.z) < 14.0_f64.to_radians().cos();
             for i in 0..take {
                 let p = cp[i * cp.len() / take];
                 let w = pc.at(p, limits);
@@ -857,7 +865,7 @@ impl Surface<'_> {
                 for (p, w_surf, deep, tilted, n) in missed {
                     if tilted {
                         let surf = self.frame.at(p, w_surf);
-                        let offs = [0.6, -1.5, -3.5];
+                        let offs = [0.6, -0.3, -1.8];
                         let ws = offs.map(|off| {
                             let pt = add3(surf, scale3(n, off));
                             coords.push(pt);
@@ -1103,9 +1111,7 @@ impl Surface<'_> {
             } else {
                 [1., 0.]
             };
-            g.sort_by(|a, b| {
-                dot2(a.cell.center, axis).total_cmp(&dot2(b.cell.center, axis))
-            });
+            g.sort_by(|a, b| dot2(a.cell.center, axis).total_cmp(&dot2(b.cell.center, axis)));
             let mid = g.len() / 2;
             let right = g.split_off(mid);
             let st_l = fit_patch(&g);
@@ -1165,7 +1171,7 @@ impl Surface<'_> {
                             cell.diameter = proj_w;
                         }
                     }
-                    CellKind::Circle | CellKind::Slot | CellKind::Quatrefoil => {
+                    CellKind::Circle | CellKind::Slot | CellKind::Clover => {
                         cell.center = patch_frame.project(self.frame.at(cell.center, pc.w));
                     }
                     CellKind::FreePoly => {

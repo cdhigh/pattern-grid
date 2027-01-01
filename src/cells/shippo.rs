@@ -1,6 +1,6 @@
 //! Shippo (七宝纹 / overlapping circles) exact circular-arc tessellation.
 //!
-//! Supports three exact-arc styles with constant rib width `web`:
+//! Supports four exact-arc styles with constant rib width `web`:
 //! - `Classic`: centered-square overlapping circles (`2r × r`, stagger `0.5`) with
 //!   1 four-pointed concave star and 2 diagonal vesica-piscis lenses per unit cell.
 //! - `Double`: full square-grid overlapping circles (`r × r`) with 1 diamond,
@@ -8,9 +8,16 @@
 //! - `Interlocking`: triangular-lattice (`a × a√3/2`, stagger `0.5`) woven overlapping
 //!   circles (`R = 0.72a`) with 1 three-arm concave star and 2 curved Reuleaux triangles
 //!   per unit cell.
+//! - `Jali`: Kagome `(3.6.3.6)` overlapping circles (`2d√3 × d`, stagger `0.5`,
+//!   `R = 0.78d`) with 1 six-sided concave hexagon, 3 pinched curved diamonds, and
+//!   2 three-lobe trefoils per unit cell.
+//! - `Swirl`: `p4` chiral circle-and-S-ribbon swirl (`L × L`, skeleton radius `r = L/√10`)
+//!   with 1 circle, 1 tilted 4-pointed concave star, and 2 S-shaped tangent-arc ribbons
+//!   per unit cell.
 use super::*;
 
 const INTERLOCKING_R: f64 = 0.72;
+const JALI_R: f64 = 0.78;
 
 fn circle_intersections(c1: Vec2, r1: f64, c2: Vec2, r2: f64) -> Option<(Vec2, Vec2)> {
     let diff = sub2(c2, c1);
@@ -33,15 +40,15 @@ fn circle_intersections(c1: Vec2, r1: f64, c2: Vec2, r2: f64) -> Option<(Vec2, V
     Some(([mx + nx, my + ny], [mx - nx, my - ny]))
 }
 
-fn angle_from(center: Vec2, p: Vec2) -> f64 {
+pub(super) fn angle_from(center: Vec2, p: Vec2) -> f64 {
     (p[1] - center[1]).atan2(p[0] - center[0])
 }
 
-fn ccw_sweep(start: f64, end: f64) -> f64 {
+pub(super) fn ccw_sweep(start: f64, end: f64) -> f64 {
     (end - start).rem_euclid(TAU)
 }
 
-fn cw_sweep(start: f64, end: f64) -> f64 {
+pub(super) fn cw_sweep(start: f64, end: f64) -> f64 {
     let mut d = (end - start).rem_euclid(TAU);
     if d > 0. {
         d -= TAU;
@@ -49,7 +56,10 @@ fn cw_sweep(start: f64, end: f64) -> f64 {
     d
 }
 
-fn sample_arc_segments(segs: &[(Vec2, Vec2, f64, f64)], rad: f64) -> (Vec<(Vec2, f64)>, Vec<Vec2>) {
+pub(super) fn sample_arc_segments(
+    segs: &[(Vec2, Vec2, f64, f64)],
+    rad: f64,
+) -> (Vec<(Vec2, f64)>, Vec<Vec2>) {
     let map = |p: Vec2| rot2(p, rad);
     let mut arc_outline = Vec::with_capacity(segs.len());
     let mut vertices = Vec::with_capacity(segs.len() * 6);
@@ -60,6 +70,29 @@ fn sample_arc_segments(segs: &[(Vec2, Vec2, f64, f64)], rad: f64) -> (Vec<(Vec2,
         for i in 0..steps {
             let (s, c) = (a0 + sweep * i as f64 / steps as f64).sin_cos();
             vertices.push(map([center[0] + radius * c, center[1] + radius * s]));
+        }
+    }
+    (arc_outline, vertices)
+}
+
+type MixedSeg = (Vec2, Option<(Vec2, f64, f64)>);
+
+fn sample_mixed_segments(segs: &[MixedSeg], rad: f64) -> (Vec<(Vec2, f64)>, Vec<Vec2>) {
+    let map = |p: Vec2| rot2(p, rad);
+    let mut arc_outline = Vec::with_capacity(segs.len());
+    let mut vertices = Vec::with_capacity(segs.len() * 6);
+    for &(start, arc) in segs {
+        if let Some((center, radius, sweep)) = arc {
+            arc_outline.push((map(start), (sweep * 0.25).tan()));
+            let a0 = (start[1] - center[1]).atan2(start[0] - center[0]);
+            let steps = ((sweep.abs() / (PI / 10.)).ceil() as usize).clamp(2, 16);
+            for i in 0..steps {
+                let (s, c) = (a0 + sweep * i as f64 / steps as f64).sin_cos();
+                vertices.push(map([center[0] + radius * c, center[1] + radius * s]));
+            }
+        } else {
+            arc_outline.push((map(start), 0.));
+            vertices.push(map(start));
         }
     }
     (arc_outline, vertices)
@@ -201,7 +234,8 @@ pub(super) fn make_tri_star(
     })
 }
 
-/// Centerline circle radius `R` (`Classic`/`Double`) or triangular lattice spacing `a` (`Interlocking`).
+/// Centerline circle radius `R` (`Classic`/`Double`), triangular lattice spacing `a`
+/// (`Interlocking`), or Kagome edge length `d` (`Jali`).
 #[inline]
 pub(super) fn radius(size: f64, web: f64, style: ShippoStyle) -> f64 {
     match style {
@@ -213,6 +247,14 @@ pub(super) fn radius(size: f64, web: f64, style: ShippoStyle) -> f64 {
         // the Reuleaux triangles (0.285*a - web) cleanly open at high web-to-size ratios
         // and under seamless cylinder scaling.
         ShippoStyle::Interlocking => ((size + web) / 0.56).max(4.6 * web),
+        // Balances the small 6-sided concave hexagon (0.44*d - web), pinched diamond waist,
+        // and 3-lobe trefoil while keeping all 6 openings cleanly open at high web-to-size
+        // ratios and under seamless cylinder scaling (p_tr.x > 0 for d > 5.82*web).
+        ShippoStyle::Jali => ((size + 1.5 * web) / JALI_R).max(5.9 * web),
+        // Square lattice spacing L = sqrt(10) * r where r = 0.5*size + 1.5*web keeps
+        // the circle (2r - web), S-ribbon (r - web), and tilted 4-pointed star
+        // (2*(sqrt(2)-1)*r - web) cleanly open even at high web-to-size ratios.
+        ShippoStyle::Swirl => (0.5 * size + 1.5 * web) * 10_f64.sqrt(),
     }
 }
 
@@ -222,6 +264,8 @@ pub(super) fn cells(r: f64, web: f64, style: ShippoStyle, angle_deg: f64) -> Vec
         ShippoStyle::Classic => classic_cells(r, web, angle_deg),
         ShippoStyle::Double => double_cells(r, web, angle_deg),
         ShippoStyle::Interlocking => interlocking_cells(r, web, angle_deg),
+        ShippoStyle::Jali => jali_cells(r, web, angle_deg),
+        ShippoStyle::Swirl => swirl_cells(r, web, angle_deg),
     }
 }
 
@@ -456,7 +500,12 @@ fn make_interlocking_triangle(
         return None;
     }
     let scale = d_v / r_tri;
-    let lerp = |p: Vec2| [mid[0] + (p[0] - mid[0]) * scale, mid[1] + (p[1] - mid[1]) * scale];
+    let lerp = |p: Vec2| {
+        [
+            mid[0] + (p[0] - mid[0]) * scale,
+            mid[1] + (p[1] - mid[1]) * scale,
+        ]
+    };
     let v_a = lerp(c_a);
     let v_b = lerp(c_b);
     let v_c = lerp(c_c);
@@ -502,6 +551,345 @@ fn interlocking_cells(a: f64, web: f64, angle_deg: f64) -> Vec<CellCandidate> {
         if let Some(tri) = make_interlocking_triangle(origin, c_b, c_c, a, r_in, rad) {
             out.push(tri);
         }
+    }
+    out
+}
+
+fn make_jali_hex(d: f64, r_out: f64, rad: f64) -> Option<CellCandidate> {
+    let clear_half = d - r_out;
+    let h_sq = r_out * r_out - 0.25 * d * d;
+    if clear_half <= 0.05 || h_sq <= 0. {
+        return None;
+    }
+    let r_v = 0.5 * d * 3_f64.sqrt() - h_sq.sqrt();
+    if r_v <= 0.05 {
+        return None;
+    }
+    let mut segs = Vec::with_capacity(6);
+    for k in 0..6 {
+        let a_c = PI * 0.5 + k as f64 * (PI / 3.);
+        let (sc, cc) = a_c.sin_cos();
+        let ctr = [d * cc, d * sc];
+        let a0 = a_c - PI / 6.;
+        let a1 = a_c + PI / 6.;
+        let (s0, c0) = a0.sin_cos();
+        let (s1, c1) = a1.sin_cos();
+        let p0 = [r_v * c0, r_v * s0];
+        let p1 = [r_v * c1, r_v * s1];
+        let sweep = cw_sweep(angle_from(ctr, p0), angle_from(ctr, p1));
+        if sweep >= -1e-4 || sweep <= -PI {
+            return None;
+        }
+        segs.push((p0, ctr, r_out, sweep));
+    }
+    let (arc_outline, vertices) = sample_arc_segments(&segs, rad);
+    Some(CellCandidate {
+        kind: CellKind::FreePoly,
+        center: [0., 0.],
+        diameter: 2. * clear_half,
+        outer_radius: radius_sq(&vertices, [0., 0.]).sqrt(),
+        vertices,
+        arc_outline,
+        ..Default::default()
+    })
+}
+
+fn make_jali_diamond(d: f64, r_in: f64, r_out: f64, rad: f64) -> Option<CellCandidate> {
+    let h_sq = r_out * r_out - 0.25 * d * d;
+    if h_sq <= 0. {
+        return None;
+    }
+    let dx = 0.5 * d * 3_f64.sqrt();
+    let r_v = dx - h_sq.sqrt();
+    if r_v <= 0.05 {
+        return None;
+    }
+    let c0 = [0., d];
+    let c_ur = [dx, 1.5 * d];
+    let c_lr = [dx, 0.5 * d];
+    let c_ul = [-dx, 1.5 * d];
+    let c_ll = [-dx, 0.5 * d];
+    let p_r = [r_v, d];
+    let p_l = [-r_v, d];
+
+    let (q1, q2) = circle_intersections(c0, r_in, c_ur, r_out)?;
+    let p_tr = if q1[1] >= q2[1] { q1 } else { q2 };
+    let segs: Vec<(Vec2, Vec2, f64, f64)> = if p_tr[0] > 0.02 {
+        let p_tl = [-p_tr[0], p_tr[1]];
+        let p_bl = [-p_tr[0], 2. * d - p_tr[1]];
+        let p_br = [p_tr[0], 2. * d - p_tr[1]];
+        let s_side = cw_sweep(angle_from(c_ur, p_r), angle_from(c_ur, p_tr));
+        let s_cap = ccw_sweep(angle_from(c0, p_tr), angle_from(c0, p_tl));
+        if s_side >= -1e-4 || s_side <= -PI || s_cap <= 1e-4 || s_cap >= PI {
+            return None;
+        }
+        vec![
+            (p_r, c_ur, r_out, s_side),
+            (p_tr, c0, r_in, s_cap),
+            (p_tl, c_ul, r_out, s_side),
+            (p_l, c_ll, r_out, s_side),
+            (p_bl, c0, r_in, s_cap),
+            (p_br, c_lr, r_out, s_side),
+        ]
+    } else {
+        let sq = r_out * r_out - dx * dx;
+        if sq <= 0. {
+            return None;
+        }
+        let y_top = 1.5 * d - sq.sqrt();
+        if y_top <= d + 0.05 {
+            return None;
+        }
+        let p_top = [0., y_top];
+        let p_bot = [0., 2. * d - y_top];
+        let s_side = cw_sweep(angle_from(c_ur, p_r), angle_from(c_ur, p_top));
+        if s_side >= -1e-4 || s_side <= -PI {
+            return None;
+        }
+        vec![
+            (p_r, c_ur, r_out, s_side),
+            (p_top, c_ul, r_out, s_side),
+            (p_l, c_ll, r_out, s_side),
+            (p_bot, c_lr, r_out, s_side),
+        ]
+    };
+    let (arc_outline, vertices) = sample_arc_segments(&segs, rad);
+    let center = rot2(c0, rad);
+    Some(CellCandidate {
+        kind: CellKind::FreePoly,
+        center,
+        diameter: 2. * r_v,
+        outer_radius: radius_sq(&vertices, center).sqrt(),
+        vertices,
+        arc_outline,
+        ..Default::default()
+    })
+}
+
+fn make_jali_trefoil(d: f64, r_in: f64, rad: f64) -> Option<CellCandidate> {
+    let h_sq = r_in * r_in - 0.25 * d * d;
+    if h_sq <= 0. {
+        return None;
+    }
+    let h_in = h_sq.sqrt();
+    let r_tri = d / 3_f64.sqrt();
+    let r_tip = h_in + 0.5 * r_tri;
+    let r_cusp = h_in - 0.5 * r_tri;
+    if r_cusp <= 0.05 {
+        return None;
+    }
+    let g = [r_tri, d];
+    let dx = 0.5 * d * 3_f64.sqrt();
+    let c_a = [0., d];
+    let c_b = [dx, 0.5 * d];
+    let c_c = [dx, 1.5 * d];
+    let pts: [Vec2; 6] = core::array::from_fn(|k| {
+        let r_k = if k % 2 == 0 { r_tip } else { r_cusp };
+        let (s, c) = (k as f64 * (PI / 3.)).sin_cos();
+        [g[0] + r_k * c, g[1] + r_k * s]
+    });
+    let ctrs = [c_b, c_a, c_c, c_b, c_a, c_c];
+    let mut segs = Vec::with_capacity(6);
+    for k in 0..6 {
+        let p0 = pts[k];
+        let p1 = pts[(k + 1) % 6];
+        let ctr = ctrs[k];
+        let sweep = ccw_sweep(angle_from(ctr, p0), angle_from(ctr, p1));
+        if sweep <= 1e-4 || sweep >= PI {
+            return None;
+        }
+        segs.push((p0, ctr, r_in, sweep));
+    }
+    let (arc_outline, vertices) = sample_arc_segments(&segs, rad);
+    let center = rot2(g, rad);
+    Some(CellCandidate {
+        kind: CellKind::FreePoly,
+        center,
+        diameter: 2. * r_cusp,
+        outer_radius: radius_sq(&vertices, center).sqrt(),
+        vertices,
+        arc_outline,
+        ..Default::default()
+    })
+}
+
+/// Kagome `(3.6.3.6)` overlapping-circle lattice (`2d√3 × d`, stagger `0.5`, `R = 0.78d`):
+/// 1 six-sided concave hexagon, 3 pinched curved diamonds, and 2 three-lobe trefoils
+/// per unit cell, with exact constant radial rib width `web` across every shared rib.
+fn jali_cells(d: f64, web: f64, angle_deg: f64) -> Vec<CellCandidate> {
+    let r_in = d * JALI_R - 0.5 * web;
+    let r_out = d * JALI_R + 0.5 * web;
+    let rad = radians(angle_deg);
+    let mut out = Vec::with_capacity(6);
+    if let Some(hex) = make_jali_hex(d, r_out, rad) {
+        out.push(hex);
+    }
+    for k in [-1, 0, 1] {
+        if let Some(dia) = make_jali_diamond(d, r_in, r_out, rad + k as f64 * (PI / 3.)) {
+            out.push(dia);
+        }
+    }
+    for k in [0, 1] {
+        if let Some(tref) = make_jali_trefoil(d, r_in, rad + k as f64 * (PI / 3.)) {
+            out.push(tref);
+        }
+    }
+    out
+}
+
+fn swirl_from_uv(origin: Vec2, uu: f64, vv: f64) -> Vec2 {
+    let s10 = 10_f64.sqrt();
+    let u = [3. / s10, -1. / s10];
+    let v = [1. / s10, 3. / s10];
+    [
+        origin[0] + uu * u[0] + vv * v[0],
+        origin[1] + uu * u[1] + vv * v[1],
+    ]
+}
+
+fn make_swirl_star(l: f64, r: f64, hw: f64, rad: f64) -> Option<CellCandidate> {
+    let d_waist = r * (SQRT_2 - 1.) - hw;
+    if d_waist <= 0.05 {
+        return None;
+    }
+    let r_out = r + hw;
+    let d_tip = r - (2. * r * hw + hw * hw).sqrt();
+    if d_tip <= 0.05 {
+        return None;
+    }
+    let s = [0.5 * l, 0.5 * l];
+    let mut segs = Vec::with_capacity(4);
+    for k in 0..4 {
+        let (sa, ca) = (k as f64 * (PI * 0.5)).sin_cos();
+        let ruv = |uu: f64, vv: f64| swirl_from_uv(s, uu * ca - vv * sa, uu * sa + vv * ca);
+        let tip0 = ruv(d_tip, 0.);
+        let tip1 = ruv(0., d_tip);
+        let q = ruv(r, r);
+        let sweep = cw_sweep(angle_from(q, tip0), angle_from(q, tip1));
+        if sweep >= -1e-4 {
+            return None;
+        }
+        segs.push((tip0, q, r_out, sweep));
+    }
+    let (arc_outline, vertices) = sample_arc_segments(&segs, rad);
+    let center = rot2(s, rad);
+    Some(CellCandidate {
+        kind: CellKind::FreePoly,
+        center,
+        diameter: 2. * d_waist,
+        outer_radius: radius_sq(&vertices, center).sqrt(),
+        vertices,
+        arc_outline,
+        ..Default::default()
+    })
+}
+
+fn make_swirl_ribbon(l: f64, r: f64, hw: f64, rad: f64) -> Option<CellCandidate> {
+    let clear_w = r - 2. * hw;
+    let r_in = r - hw;
+    let r_out = r + hw;
+    if clear_w <= 0.08 || r_in <= 0.08 {
+        return None;
+    }
+    let s_ref = [0.5 * l, -0.5 * l];
+    let mid = [0.5 * l, 0.];
+    let sym = |p: Vec2| [2. * mid[0] - p[0], 2. * mid[1] - p[1]];
+    let q_lo = swirl_from_uv(s_ref, -r, r);
+    let p2 = swirl_from_uv(s_ref, -hw, r);
+    let t2 = swirl_from_uv(s_ref, -hw, 2. * r);
+    let c_tr = [l, 0.];
+    let q_hi = sym(q_lo);
+    let p2_hi = sym(p2);
+    let t2_hi = sym(t2);
+    let c_tl = [0., 0.];
+
+    let segs: Vec<MixedSeg> = if 4. * hw < r - 1e-6 {
+        let u_tip = -2. * r + 2. * (r * hw).sqrt();
+        let p_tip = swirl_from_uv(s_ref, u_tip, hw);
+        let p1 = swirl_from_uv(s_ref, -r, hw);
+        let p_tip_hi = sym(p_tip);
+        let p1_hi = sym(p1);
+        let sw_tr = cw_sweep(angle_from(c_tr, t2), angle_from(c_tr, p_tip_hi));
+        let sw_tl = cw_sweep(angle_from(c_tl, t2_hi), angle_from(c_tl, p_tip));
+        if sw_tr >= -1e-4 || sw_tl >= -1e-4 {
+            return None;
+        }
+        vec![
+            (p_tip, None),
+            (p1, Some((q_lo, r_in, PI * 0.5))),
+            (p2, None),
+            (t2, Some((c_tr, r_out, sw_tr))),
+            (p_tip_hi, None),
+            (p1_hi, Some((q_hi, r_in, PI * 0.5))),
+            (p2_hi, None),
+            (t2_hi, Some((c_tl, r_out, sw_tl))),
+        ]
+    } else {
+        let disc = 0.75 * r * r - 3. * hw * hw;
+        if disc <= 1e-9 {
+            return None;
+        }
+        let u_int = -1.5 * r + 2. * hw;
+        let v_int = r - disc.sqrt();
+        let p_tip = swirl_from_uv(s_ref, u_int, v_int);
+        let p_tip_hi = sym(p_tip);
+        let sw_q_lo = ccw_sweep(angle_from(q_lo, p_tip), angle_from(q_lo, p2));
+        let sw_q_hi = ccw_sweep(angle_from(q_hi, p_tip_hi), angle_from(q_hi, p2_hi));
+        let sw_tr = cw_sweep(angle_from(c_tr, t2), angle_from(c_tr, p_tip_hi));
+        let sw_tl = cw_sweep(angle_from(c_tl, t2_hi), angle_from(c_tl, p_tip));
+        if sw_q_lo <= 1e-4 || sw_q_hi <= 1e-4 || sw_tr >= -1e-4 || sw_tl >= -1e-4 {
+            return None;
+        }
+        vec![
+            (p_tip, Some((q_lo, r_in, sw_q_lo))),
+            (p2, None),
+            (t2, Some((c_tr, r_out, sw_tr))),
+            (p_tip_hi, Some((q_hi, r_in, sw_q_hi))),
+            (p2_hi, None),
+            (t2_hi, Some((c_tl, r_out, sw_tl))),
+        ]
+    };
+
+    let (arc_outline, vertices) = sample_mixed_segments(&segs, rad);
+    let center = rot2(mid, rad);
+    Some(CellCandidate {
+        kind: CellKind::FreePoly,
+        center,
+        diameter: clear_w,
+        outer_radius: radius_sq(&vertices, center).sqrt(),
+        vertices,
+        arc_outline,
+        ..Default::default()
+    })
+}
+
+/// `p4` chiral circle-and-S-ribbon swirl (`L × L` square lattice, skeleton arc radius
+/// `r = L / √10`): 1 circle, 1 tilted 4-pointed concave star, and 2 orthogonal S-ribbons
+/// per unit cell, with exact uniform rib width `web`.
+fn swirl_cells(l: f64, web: f64, angle_deg: f64) -> Vec<CellCandidate> {
+    let r = l / 10_f64.sqrt();
+    let hw = 0.5 * web;
+    let r_in = r - hw;
+    let rad = radians(angle_deg);
+    let mut out = Vec::with_capacity(4);
+    if r_in >= 0.12 {
+        out.push(CellCandidate {
+            kind: CellKind::Circle,
+            center: [0., 0.],
+            diameter: 2. * r_in,
+            outer_radius: r_in,
+            check_points: circle_check_points([0., 0.], r_in, 16),
+            ..Default::default()
+        });
+    }
+    if let Some(star) = make_swirl_star(l, r, hw, rad) {
+        out.push(star);
+    }
+    if let Some(h_rib) = make_swirl_ribbon(l, r, hw, rad) {
+        out.push(h_rib);
+    }
+    if let Some(v_rib) = make_swirl_ribbon(l, r, hw, rad + PI * 0.5) {
+        out.push(v_rib);
     }
     out
 }
@@ -634,6 +1022,151 @@ mod tests {
         assert!(
             ((sum_area / unit_area) - 1.).abs() < 5e-3,
             "zero-web partition ratio {} ({} vs {})",
+            sum_area / unit_area,
+            sum_area,
+            unit_area
+        );
+    }
+
+    #[test]
+    fn jali_shippo_unit_cell_has_exact_arcs_constant_web_and_exact_partition() {
+        let size = 6.0;
+        let web = 1.5;
+        let d = radius(size, web, ShippoStyle::Jali);
+        let unit = cells(d, web, ShippoStyle::Jali, 0.);
+        assert_eq!(unit.len(), 6);
+
+        let hex = &unit[0];
+        let dia_v = &unit[2]; // k = 0 vertical diamond at (0, d)
+        let tref_r = &unit[4]; // k = 0 right trefoil at (+d/sqrt(3), d)
+        let tref_l = &unit[5]; // k = 1 left trefoil at (-d/sqrt(3), d)
+
+        assert_eq!(hex.arc_outline.len(), 6);
+        assert_eq!(dia_v.arc_outline.len(), 6);
+        assert_eq!(tref_r.arc_outline.len(), 6);
+        assert_eq!(tref_l.arc_outline.len(), 6);
+        assert!(hex.arc_outline.iter().all(|&(_, b)| b < 0.));
+        assert!(tref_r.arc_outline.iter().all(|&(_, b)| b > 0.));
+        for c in &unit {
+            assert!(poly_area2(&c.vertices) > 0.);
+            assert!(cell_area(c) > 0.);
+        }
+
+        // Exact concentric radial rib `web` between hex concave arc and vertical diamond around C0=(0, d).
+        let c0 = [0., d];
+        let r_hex = len2(sub2(hex.arc_outline[0].0, c0));
+        let r_dia_cap = len2(sub2(dia_v.arc_outline[1].0, c0));
+        assert!(
+            ((r_hex - r_dia_cap) - web).abs() < 1e-9,
+            "hex-diamond radial rib {} vs {web}",
+            r_hex - r_dia_cap
+        );
+
+        // Exact concentric radial rib `web` between diamond concave arc and right trefoil around C_ur=(d*sqrt(3)/2, 1.5d).
+        let c_ur = [0.5 * d * 3_f64.sqrt(), 1.5 * d];
+        let r_dia_side = len2(sub2(dia_v.arc_outline[0].0, c_ur));
+        let r_tref = len2(sub2(tref_r.arc_outline[2].0, c_ur));
+        assert!(
+            ((r_dia_side - r_tref) - web).abs() < 1e-9,
+            "diamond-trefoil radial rib {} vs {web}",
+            r_dia_side - r_tref
+        );
+
+        // Left and right trefoils are exact X-mirrors across x = 0.
+        assert!((tref_r.center[0] + tref_l.center[0]).abs() < 1e-9);
+        assert!((tref_r.center[1] - tref_l.center[1]).abs() < 1e-9);
+
+        // Zero-web limit partitions 100% of the hexagonal unit cell area 2*sqrt(3)*d^2.
+        let zero = cells(d, 0., ShippoStyle::Jali, 0.);
+        assert_eq!(zero.len(), 6);
+        let sum_area: f64 = zero.iter().map(cell_area).sum();
+        let unit_area = 2. * 3_f64.sqrt() * d * d;
+        assert!(
+            ((sum_area / unit_area) - 1.).abs() < 5e-3,
+            "jali zero-web partition ratio {} ({} vs {})",
+            sum_area / unit_area,
+            sum_area,
+            unit_area
+        );
+    }
+
+    #[test]
+    fn swirl_shippo_unit_cell_has_exact_arcs_constant_web_and_exact_partition() {
+        // Case 1 (normal web: straight tangent segments + 4 arcs on each S-ribbon).
+        let size = 6.0;
+        let web = 1.5;
+        let l = radius(size, web, ShippoStyle::Swirl);
+        let r = l / 10_f64.sqrt();
+        let unit = cells(l, web, ShippoStyle::Swirl, 0.);
+        assert_eq!(unit.len(), 4);
+
+        let circ = &unit[0];
+        let star = &unit[1];
+        let h_rib = &unit[2];
+        let v_rib = &unit[3];
+
+        assert_eq!(circ.kind, CellKind::Circle);
+        assert!((circ.diameter - (2. * r - web)).abs() < 1e-9);
+        assert_eq!(star.arc_outline.len(), 4);
+        assert!(star.arc_outline.iter().all(|&(_, b)| b < 0.));
+        assert_eq!(h_rib.arc_outline.len(), 8);
+        assert_eq!(v_rib.arc_outline.len(), 8);
+        for c in &unit {
+            if c.kind != CellKind::Circle {
+                assert!(poly_area2(&c.vertices) > 0.);
+            }
+            assert!(cell_area(c) > 0.);
+        }
+
+        // Exact concentric radial rib `web` between circle at (0, 0) and h_rib's concave arc around (0, 0).
+        let r_circ = circ.diameter * 0.5;
+        let r_rib_c0 = len2(h_rib.arc_outline[0].0);
+        assert!(
+            ((r_rib_c0 - r_circ) - web).abs() < 1e-9,
+            "circle-ribbon radial rib {} vs {web}",
+            r_rib_c0 - r_circ
+        );
+
+        // Exact concentric radial rib `web` between star concave arc and h_rib convex arc around Q_lo.
+        let s10 = 10_f64.sqrt();
+        let u = [3. / s10, -1. / s10];
+        let v = [1. / s10, 3. / s10];
+        let s_ref = [0.5 * l, -0.5 * l];
+        let q_lo = [
+            s_ref[0] - r * u[0] + r * v[0],
+            s_ref[1] - r * u[1] + r * v[1],
+        ];
+        // Shift star by (0, -l) to sit at S_ref = (0.5*l, -0.5*l).
+        let star_q_dist = len2(sub2(
+            [star.arc_outline[1].0[0], star.arc_outline[1].0[1] - l],
+            q_lo,
+        ));
+        let rib_q_dist = len2(sub2(h_rib.arc_outline[1].0, q_lo));
+        assert!(
+            ((star_q_dist - rib_q_dist) - web).abs() < 1e-9,
+            "star-ribbon radial rib {} vs {web}",
+            star_q_dist - rib_q_dist
+        );
+
+        // Vertical ribbon is exact +90 deg rotation of horizontal ribbon around (0, 0).
+        assert!((v_rib.center[0] + h_rib.center[1]).abs() < 1e-9);
+        assert!((v_rib.center[1] - h_rib.center[0]).abs() < 1e-9);
+
+        // Case 2 (thick web: 4*hw >= r, direct arc-arc intersection -> 6-segment S-ribbon).
+        let l_thick = radius(1.0, 1.5, ShippoStyle::Swirl);
+        let unit_thick = cells(l_thick, 1.5, ShippoStyle::Swirl, 0.);
+        assert_eq!(unit_thick.len(), 4);
+        assert_eq!(unit_thick[2].arc_outline.len(), 6);
+        assert!(unit_thick.iter().all(|c| cell_area(c) > 0.1));
+
+        // Zero-web limit partitions 100% of the L x L square unit cell area.
+        let zero = cells(l, 0., ShippoStyle::Swirl, 0.);
+        assert_eq!(zero.len(), 4);
+        let sum_area: f64 = zero.iter().map(cell_area).sum();
+        let unit_area = l * l;
+        assert!(
+            ((sum_area / unit_area) - 1.).abs() < 5e-3,
+            "swirl zero-web partition ratio {} ({} vs {})",
             sum_area / unit_area,
             sum_area,
             unit_area

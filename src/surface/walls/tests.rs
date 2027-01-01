@@ -514,3 +514,118 @@ fn thin_twisted_saddle_stripes_preserve_all_cells_and_conform_to_local_normals()
         );
     }
 }
+
+#[test]
+fn downward_twisted_face_with_acute_bevel_cap_fills_to_edge() {
+    // Models Body7's downward-facing spline F51:side:l1 meeting the 40-deg overhanging
+    // planar end cap F51:end (dot(n_cap, n_face) ~= -0.75). Both cut and raised modes
+    // must keep cells all the way up to the beveled edge margin instead of leaving a
+    // wide blank strip along the cap.
+    let n_cap = norm3([-0.6428, 0.0, 0.7660]).unwrap();
+    let cap_origin = [-75., 0., 0.];
+    let mut mock = Mock(|[x, y, z]| {
+        let cap_h = (x + 75.) * (-0.6428) + z * 0.7660;
+        let within = x <= 75. && y.abs() <= 30. && cap_h <= 1e-6;
+        let h_bot = 6.24 * (x / 75.) * (y / 30.);
+        let h_top = h_bot + 3.2;
+        if within && (z - h_bot).abs() < 1e-6 {
+            let nx = 6.24 * (y / 30.) / 75.;
+            let ny = 6.24 * (x / 75.) / 30.;
+            let n = norm3([nx, ny, -1.]).unwrap();
+            json!({"class":"on","normal":n})
+        } else {
+            json!({"class": if within && z >= h_bot && z <= h_top { "inside" } else { "outside" }})
+        }
+    });
+    let face = ModelFace {
+        name: "BottomTwisted".into(),
+        area: 9000.,
+        point: [0., 0., 0.],
+        centroid: [0., 0., 1.6],
+        surface_type: "spline".into(),
+        ..Default::default()
+    };
+    let cap_end = ModelFace {
+        name: "BevelEnd".into(),
+        area: 300.,
+        point: cap_origin,
+        centroid: cap_origin,
+        surface_type: "plane".into(),
+        plane_normal: Some(n_cap),
+        ..Default::default()
+    };
+    // Bottom edge along cap_h == 0 lies at x = -75 + z * (0.7660 / 0.6428).
+    let slope = 0.7660 / 0.6428;
+    let corners = [
+        [-75. + 6.24 * slope, -30., 6.24],
+        [75., -30., -6.24],
+        [75., 30., 6.24],
+        [-75. - 6.24 * slope, 30., -6.24],
+    ];
+    let edge_names = [
+        "BottomTwisted|side1",
+        "BottomTwisted|side2",
+        "BottomTwisted|side3",
+        "BottomTwisted|BevelEnd",
+    ];
+    let edges: Vec<_> = (0..4)
+        .map(|i| {
+            let start = corners[i];
+            let end = corners[(i + 1) % 4];
+            ModelEdge {
+                index: i,
+                start,
+                end,
+                mid: scale3(add3(start, end), 0.5),
+                length: dist3(start, end),
+                name: edge_names[i].into(),
+            }
+        })
+        .collect();
+    let all_faces = [face.clone(), cap_end];
+    let input = FaceInput {
+        body: "Part",
+        face: &face,
+        pick_point: face.point,
+        edges: &edges,
+        all_faces: &all_faces,
+        all_edges: &edges,
+        stitch: None,
+    };
+    let p = Params::parse(
+        r#"{"faces":[{"body":"Part"}],"shape":"polygon","size":6,"web":1.5,"depth":2.5,"margin":1.5}"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&mut mock);
+    let mut ctx = Context {
+        host: &mut host,
+        slices: vec![],
+        refs: Default::default(),
+    };
+    let ops = general(&mut ctx, &input, &p).unwrap().ops.unwrap();
+    let mut near_bevel = 0usize;
+    let total_cells: usize = ops.iter().map(|op| op.cells.len()).sum();
+    for op in &ops {
+        let pl = op.plane;
+        let n_pl = cross3(pl.x_dir, pl.y_dir);
+        for c in &op.cells {
+            // Project from sketch plane back toward the surface (~cut_distance - depth)
+            // so we measure h_cap right on the bottom surface.
+            let surf_p3 = sub3(
+                add3(
+                    pl.origin,
+                    add3(scale3(pl.x_dir, c.center[0]), scale3(pl.y_dir, c.center[1])),
+                ),
+                scale3(n_pl, (op.cut_distance - p.depth).max(0.)),
+            );
+            let h_cap = dot3(sub3(surf_p3, cap_origin), n_cap);
+            if h_cap > -4.5 {
+                near_bevel += 1;
+            }
+        }
+    }
+    assert!(
+        near_bevel >= 5 && total_cells >= 150,
+        "expected cells right along acute BevelEnd edge, got near_bevel={near_bevel}, total={total_cells}"
+    );
+}

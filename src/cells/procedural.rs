@@ -200,7 +200,8 @@ struct VoronoiGrid {
 
 impl VoronoiGrid {
     fn build(sites: &[Vec2], wrap: Option<f64>, pitch: f64) -> Self {
-        let mut all = Vec::with_capacity(sites.len() + if wrap.is_some() { sites.len() / 2 } else { 0 });
+        let mut all =
+            Vec::with_capacity(sites.len() + if wrap.is_some() { sites.len() / 2 } else { 0 });
         let ghost_pad = wrap.map_or(0., |w| (pitch * 4.0).min(w * 0.5));
         for &p @ [x, y] in sites {
             all.push(p);
@@ -247,27 +248,30 @@ impl VoronoiGrid {
         let bx = (((p[0] - self.u_min) * self.inv) as usize).min(self.cols - 1);
         let by = (((p[1] - self.v_min) * self.inv) as usize).min(self.rows - 1);
         let mut limit_sq = f64::INFINITY;
-        let clip_bucket =
-            |points: &[Vec2], poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>, limit_sq: &mut f64| -> bool {
-                for &q in points {
-                    let delta = sub2(q, p);
-                    let d2 = dot2(delta, delta);
-                    if d2 < 1e-12 || d2 > *limit_sq {
-                        continue;
-                    }
-                    let dist = d2.sqrt();
-                    let normal = delta.map(|v| v / dist);
-                    let rhs = dot2(p, normal) + dist * 0.5 - half_web;
-                    if clip_in_place(poly, scratch, normal, rhs) {
-                        if poly.is_empty() {
-                            return false;
-                        }
-                        let limit = 2. * (radius_sq(poly, p).sqrt() + half_web) + 1e-4;
-                        *limit_sq = (*limit_sq).min(limit * limit);
-                    }
+        let clip_bucket = |points: &[Vec2],
+                           poly: &mut Vec<Vec2>,
+                           scratch: &mut Vec<Vec2>,
+                           limit_sq: &mut f64|
+         -> bool {
+            for &q in points {
+                let delta = sub2(q, p);
+                let d2 = dot2(delta, delta);
+                if d2 < 1e-12 || d2 > *limit_sq {
+                    continue;
                 }
-                true
-            };
+                let dist = d2.sqrt();
+                let normal = delta.map(|v| v / dist);
+                let rhs = dot2(p, normal) + dist * 0.5 - half_web;
+                if clip_in_place(poly, scratch, normal, rhs) {
+                    if poly.is_empty() {
+                        return false;
+                    }
+                    let limit = 2. * (radius_sq(poly, p).sqrt() + half_web) + 1e-4;
+                    *limit_sq = (*limit_sq).min(limit * limit);
+                }
+            }
+            true
+        };
         if !clip_bucket(
             &self.buckets[by * self.cols + bx],
             poly,
@@ -1006,9 +1010,7 @@ fn weighted_voronoi(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellC
     let r_cap = (span_u.min(span_v) * 0.42).max(r_min_safe);
     let r_big = (r_nom * (1.0 + 1.05 * irr)).min(r_cap);
     let r_med = (r_nom * (1.0 + 0.20 * irr)).min(r_big);
-    let r_small = (r_nom * (1.0 - 0.52 * irr))
-        .max(r_min_safe)
-        .min(r_med);
+    let r_small = (r_nom * (1.0 - 0.52 * irr)).max(r_min_safe).min(r_med);
 
     // Spatial hash for O(1) non-overlapping disk placement (cell width = 2 * r_big).
     let pack_cell = (2.0 * r_big).max(1e-3);
@@ -1225,7 +1227,12 @@ fn weighted_voronoi(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellC
             true
         };
 
-        if !clip_bucket(&buckets[by * cols + bx], &mut poly, &mut scratch, &mut limit_sq) {
+        if !clip_bucket(
+            &buckets[by * cols + bx],
+            &mut poly,
+            &mut scratch,
+            &mut limit_sq,
+        ) {
             continue;
         }
         let max_ring = cols.max(rows);
@@ -1330,6 +1337,9 @@ fn weighted_voronoi(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellC
 pub(super) fn ice_ray(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
     if spec.ice_style == IceStyle::Orthogonal {
         return orthogonal_ice_ray(domain, spec, margin);
+    }
+    if spec.ice_style == IceStyle::Mondrian {
+        return mondrian_ice_ray(domain, spec, margin);
     }
     let mut random = generator(spec.seed, 1597334677.);
     let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
@@ -2046,6 +2056,260 @@ fn orthogonal_ice_ray(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<Cel
             center,
             outer_radius: radius_sq(&verts, center).sqrt(),
             diameter: (pitch - spec.web).max(0.2),
+            vertices: verts,
+            ..Default::default()
+        });
+    }
+    out
+}
+
+/// Recursive axis-aligned Mondrian BSP grid: splits the face into pure rectangular
+/// panels of varied architectural proportions separated by exact uniform `web` ribs.
+/// `irregularity = 0` yields a clean regular grid; higher values produce bold
+/// asymmetrical hero panels alongside smaller medium and accent rectangles.
+fn mondrian_ice_ray(domain: Domain2D, spec: &GridSpec, margin: f64) -> Vec<CellCandidate> {
+    let mut random = generator(spec.seed, 3141592653.);
+    let wrap = spec.wrap_width.filter(|&w| w > 1e-3);
+    let angle = if wrap.is_some() {
+        0.
+    } else {
+        radians(spec.angle_deg)
+    };
+    let origin = if let Some(anchor) = spec.anchor_uv {
+        if wrap.is_some() {
+            [0., anchor[1]]
+        } else {
+            anchor
+        }
+    } else {
+        [
+            if wrap.is_some() {
+                0.
+            } else {
+                (domain.u_min + domain.u_max) * 0.5
+            },
+            (domain.v_min + domain.v_max) * 0.5,
+        ]
+    };
+    let Domain2D {
+        u_min,
+        u_max,
+        v_min,
+        v_max,
+    } = domain;
+    let local = bounds(
+        &[
+            [u_min, v_min],
+            [u_max, v_min],
+            [u_max, v_max],
+            [u_min, v_max],
+        ]
+        .map(|p| rot2(sub2(p, origin), -angle)),
+    );
+    let hw = spec.web * 0.5;
+    let (x0, x1) = if let Some(w) = wrap {
+        (-0.5 * w, 0.5 * w)
+    } else {
+        (local.u_min + margin - hw, local.u_max - margin + hw)
+    };
+    let (y0, y1) = (local.v_min + margin - hw, local.v_max - margin + hw);
+
+    let irr = spec.irregularity.clamp(0., 1.);
+    let nominal = spec.size + spec.web;
+    let min_cell = (spec.size * (0.92 - 0.42 * irr)).max(0.4);
+    let min_side = min_cell + spec.web;
+    if x1 - x0 < min_side || y1 - y0 < min_side {
+        return vec![];
+    }
+
+    // Keep circumferential panel width within SolidCraft's cylinder emboss projection limit.
+    let cyl_max_w = wrap.map(|w| (1.10 * (w / TAU) + spec.web).max(2.0 * min_side));
+    let max_side_base = nominal * (1.35 + 1.85 * irr);
+    let max_w = cyl_max_w.map_or(max_side_base, |cw| max_side_base.min(cw));
+    let max_h = max_side_base;
+    let target_area = nominal * nominal * (1.05 + 1.45 * irr);
+
+    #[derive(Clone, Copy)]
+    struct RectNode {
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        y1: f64,
+        last_vertical: Option<bool>,
+        depth: u32,
+    }
+
+    let mut stack = vec![RectNode {
+        x0,
+        x1,
+        y0,
+        y1,
+        last_vertical: None,
+        depth: 0,
+    }];
+    let mut leaves: Vec<[f64; 4]> = Vec::new();
+    let max_leaves = 4096usize;
+
+    while let Some(node) = stack.pop() {
+        let w = node.x1 - node.x0;
+        let h = node.y1 - node.y0;
+        let can_v = w >= 2.0 * min_side;
+        let can_h = h >= 2.0 * min_side;
+        if (!can_v && !can_h) || leaves.len() + stack.len() >= max_leaves {
+            leaves.push([node.x0, node.x1, node.y0, node.y1]);
+            continue;
+        }
+
+        let must_v = can_v && (w > max_w || cyl_max_w.is_some_and(|cw| w > cw));
+        let must_h = can_h && h > max_h;
+        let must_split = must_v || must_h || node.depth == 0;
+
+        if !must_split {
+            let area = w * h;
+            let aspect = (w / h).max(h / w);
+            if irr <= 1e-4 {
+                if w < 1.5 * nominal && h < 1.5 * nominal {
+                    leaves.push([node.x0, node.x1, node.y0, node.y1]);
+                    continue;
+                }
+            } else if area <= target_area && aspect <= 2.35 {
+                // Early stop creates signature Mondrian hero panels alongside finer subdivisions.
+                let size_factor = (target_area / area.max(1e-6)).clamp(1.0, 4.0);
+                let stop_prob = (0.18 + 0.34 * irr) * (0.55 + 0.25 * (size_factor - 1.0));
+                if random() < stop_prob.min(0.88) {
+                    leaves.push([node.x0, node.x1, node.y0, node.y1]);
+                    continue;
+                }
+            }
+        }
+
+        // Choose vertical vs horizontal split direction.
+        let split_v = if must_v && !must_h {
+            true
+        } else if must_h && !must_v {
+            false
+        } else if can_v && !can_h {
+            true
+        } else if can_h && !can_v {
+            false
+        } else if w > h * 1.45 {
+            true
+        } else if h > w * 1.45 {
+            false
+        } else {
+            // Mild alternation bias produces crisp Mondrian T-junctions.
+            let p_v = match node.last_vertical {
+                Some(true) => 0.34,
+                Some(false) => 0.66,
+                None => {
+                    if w >= h {
+                        0.55
+                    } else {
+                        0.45
+                    }
+                }
+            };
+            random() < p_v
+        };
+
+        let (lo, hi) = if split_v {
+            (node.x0, node.x1)
+        } else {
+            (node.y0, node.y1)
+        };
+        let span = hi - lo;
+        let t_min = (min_side / span).min(0.5);
+        let t_max = 1.0 - t_min;
+        let t = if irr <= 1e-4 || t_max - t_min <= 1e-6 {
+            0.5
+        } else {
+            // Sample off-center ratios (golden/rule-of-thirds feel) scaled by irregularity.
+            let u = random();
+            let biased = if irr > 0.35 {
+                // Push away from exact 0.5 slightly for stronger Mondrian asymmetry.
+                let s = 2.0 * u - 1.0;
+                let pushed = s.signum() * s.abs().powf(1.0 - 0.35 * irr);
+                0.5 + 0.5 * pushed
+            } else {
+                u
+            };
+            let spread = (0.5 - t_min) * irr;
+            (0.5 + (2.0 * biased - 1.0) * spread).clamp(t_min, t_max)
+        };
+        let split_at = lo + span * t;
+
+        if split_v {
+            stack.push(RectNode {
+                x0: split_at,
+                x1: node.x1,
+                y0: node.y0,
+                y1: node.y1,
+                last_vertical: Some(true),
+                depth: node.depth + 1,
+            });
+            stack.push(RectNode {
+                x0: node.x0,
+                x1: split_at,
+                y0: node.y0,
+                y1: node.y1,
+                last_vertical: Some(true),
+                depth: node.depth + 1,
+            });
+        } else {
+            stack.push(RectNode {
+                x0: node.x0,
+                x1: node.x1,
+                y0: split_at,
+                y1: node.y1,
+                last_vertical: Some(false),
+                depth: node.depth + 1,
+            });
+            stack.push(RectNode {
+                x0: node.x0,
+                x1: node.x1,
+                y0: node.y0,
+                y1: split_at,
+                last_vertical: Some(false),
+                depth: node.depth + 1,
+            });
+        }
+    }
+
+    let (sin_a, cos_a) = angle.sin_cos();
+    let mut out = Vec::with_capacity(leaves.len());
+    for [lx0, lx1, ly0, ly1] in leaves {
+        let ix0 = lx0 + hw;
+        let ix1 = lx1 - hw;
+        let iy0 = ly0 + hw;
+        let iy1 = ly1 - hw;
+        let rw = ix1 - ix0;
+        let rh = iy1 - iy0;
+        if rw < 0.15 || rh < 0.15 {
+            continue;
+        }
+        let mut verts = vec![[ix0, iy0], [ix1, iy0], [ix1, iy1], [ix0, iy1]];
+        if angle.abs() >= 1e-6 || origin != [0.; 2] {
+            for p in &mut verts {
+                let [x, y] = *p;
+                *p = add2(
+                    origin,
+                    if angle.abs() < 1e-6 {
+                        *p
+                    } else {
+                        [x * cos_a - y * sin_a, x * sin_a + y * cos_a]
+                    },
+                );
+            }
+        }
+        let center = [
+            0.25 * (verts[0][0] + verts[1][0] + verts[2][0] + verts[3][0]),
+            0.25 * (verts[0][1] + verts[1][1] + verts[2][1] + verts[3][1]),
+        ];
+        out.push(CellCandidate {
+            center,
+            outer_radius: radius_sq(&verts, center).sqrt(),
+            diameter: rw.min(rh),
+            sides: 4,
             vertices: verts,
             ..Default::default()
         });

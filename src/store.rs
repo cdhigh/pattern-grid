@@ -141,7 +141,7 @@ pub fn shape_label(shape: &str) -> &'static str {
         "concentric" => "Concentric",
         "slot" => "Slot",
         "stripe" => "Stripe",
-        "quatrefoil" => "Quatrefoil",
+        "clover" => "Clover",
         "seigaiha" => "Seigaiha",
         "shippo" => "Shippo",
         "kumiko" => "Kumiko",

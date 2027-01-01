@@ -63,7 +63,11 @@ fn bulge_arc_geom(a: Vec2, b: Vec2, bulge: f64) -> Option<(Vec2, f64, f64, f64)>
 /// Clip a closed bulge-encoded arc/line loop against the half-plane `dot(p, normal) <= rhs`,
 /// preserving exact circular arcs as DXF bulges. Returns `None` if a non-convex loop would
 /// split into overlapping/disconnected cut bridges.
-fn clip_arc_loop(loop_in: &[(Vec2, f64)], normal: Vec2, rhs: f64) -> Option<Vec<(Vec2, f64)>> {
+pub(super) fn clip_arc_loop(
+    loop_in: &[(Vec2, f64)],
+    normal: Vec2,
+    rhs: f64,
+) -> Option<Vec<(Vec2, f64)>> {
     let n = loop_in.len();
     if n < 2 {
         return Some(vec![]);
@@ -224,7 +228,7 @@ fn clean_arc_outline(mut outline: Vec<(Vec2, f64)>) -> Vec<(Vec2, f64)> {
 }
 
 /// Sample a bulge-encoded arc/line loop into a dense polygon for containment & sliver checks.
-fn sample_arc_outline(outline: &[(Vec2, f64)]) -> Vec<Vec2> {
+pub(super) fn sample_arc_outline(outline: &[(Vec2, f64)]) -> Vec<Vec2> {
     let n = outline.len();
     let mut pts = Vec::with_capacity(n * 4);
     for i in 0..n {
@@ -316,6 +320,153 @@ pub(super) fn ccw(poly: &[Vec2]) -> Cow<'_, [Vec2]> {
         Cow::Borrowed(poly)
     } else {
         Cow::Owned(poly.iter().rev().copied().collect())
+    }
+}
+
+fn poly_centroid_x(poly: &[Vec2]) -> f64 {
+    let mut a2 = 0.;
+    let mut cx = 0.;
+    for (a, b) in edges2(poly) {
+        let cr = a[0] * b[1] - b[0] * a[1];
+        a2 += cr;
+        cx += (a[0] + b[0]) * cr;
+    }
+    if a2.abs() > 1e-9 {
+        cx / (3. * a2)
+    } else {
+        poly.iter().map(|p| p[0]).sum::<f64>() / poly.len().max(1) as f64
+    }
+}
+
+/// Pre-compensate circumferential `u` coordinates of a cylinder slice around its
+/// area centroid so SolidCraft's tangent-plane `arcsin((u - cx) / r)` projection
+/// lands every vertex back at its true arc-length coordinate `u`.
+fn prewarp_cylinder_u(poly: &mut [Vec2], radius: f64) {
+    if poly.len() < 3 || radius <= 1e-3 {
+        return;
+    }
+    let mut c = poly_centroid_x(poly);
+    let mut warped = vec![[0.; 2]; poly.len()];
+    for _ in 0..3 {
+        for (dst, &p) in warped.iter_mut().zip(poly.iter()) {
+            let ang = ((p[0] - c) / radius).clamp(-1.2, 1.2);
+            *dst = [c + radius * ang.sin(), p[1]];
+        }
+        c = poly_centroid_x(&warped);
+    }
+    for (dst, &p) in warped.iter_mut().zip(poly.iter()) {
+        let ang = ((p[0] - c) / radius).clamp(-1.2, 1.2);
+        *dst = [c + radius * ang.sin(), p[1]];
+    }
+    poly.copy_from_slice(&warped);
+}
+
+/// Split cylinder cells whose circumferential span exceeds `max_span` into
+/// vertical slices distributed across two disjoint emboss batches so SolidCraft's
+/// per-profile tangent-plane projection never stretches wide profiles across
+/// adjacent ribs or clips depth prematurely. Returns `None` when every cell is
+/// already narrow enough for a single emboss pass.
+pub(crate) fn split_wide_for_cylinder(
+    cells: &[CellCandidate],
+    radius: f64,
+) -> Option<(Vec<CellCandidate>, Vec<CellCandidate>)> {
+    let max_span = (0.65 * radius).max(1.0);
+    let cell_u_span = |c: &CellCandidate| -> f64 {
+        if !c.arc_outline.is_empty() {
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &(p, _) in &c.arc_outline {
+                lo = lo.min(p[0]);
+                hi = hi.max(p[0]);
+            }
+            hi - lo
+        } else if !c.vertices.is_empty() {
+            let b = bounds(&c.vertices);
+            b.u_max - b.u_min
+        } else {
+            let pts = c.check_points();
+            if pts.is_empty() {
+                c.outer_radius * 2.
+            } else {
+                let b = bounds(pts);
+                b.u_max - b.u_min
+            }
+        }
+    };
+    if !cells.iter().any(|c| cell_u_span(c) > max_span) {
+        return None;
+    }
+
+    let mut batch1 = Vec::with_capacity(cells.len());
+    let mut batch2 = Vec::new();
+    for cell in cells {
+        let span = cell_u_span(cell);
+        if span <= max_span {
+            batch1.push(cell.clone());
+            continue;
+        }
+        let mut base_poly = if !cell.arc_outline.is_empty() {
+            sample_arc_outline(&cell.arc_outline)
+        } else {
+            let mut copy = cell.clone();
+            convex_polygon(&mut copy)
+        };
+        if base_poly.len() < 3 {
+            batch1.push(cell.clone());
+            continue;
+        }
+        if poly_area2(&base_poly) < 0. {
+            base_poly.reverse();
+        }
+        let b = bounds(&base_poly);
+        let actual_span = b.u_max - b.u_min;
+        if actual_span <= max_span {
+            batch1.push(cell.clone());
+            continue;
+        }
+        let k = (actual_span / max_span).ceil().max(2.) as usize;
+        let step = actual_span / k as f64;
+        let overlap = (0.15_f64).min(step * 0.15);
+        for j in 0..k {
+            let mut pieces = vec![base_poly.clone()];
+            if j > 0 {
+                let lo = b.u_min + j as f64 * step - overlap;
+                pieces = pieces
+                    .into_iter()
+                    .flat_map(|p| split_poly_half_plane(&p, [-1., 0.], -lo))
+                    .collect();
+            }
+            if j + 1 < k {
+                let hi = b.u_min + (j + 1) as f64 * step + overlap;
+                pieces = pieces
+                    .into_iter()
+                    .flat_map(|p| split_poly_half_plane(&p, [1., 0.], hi))
+                    .collect();
+            }
+            let target = if j % 2 == 0 { &mut batch1 } else { &mut batch2 };
+            for mut piece in pieces {
+                if !clean_polygon(&mut piece, 0.05, 0.03, 0.) {
+                    continue;
+                }
+                prewarp_cylinder_u(&mut piece, radius);
+                let center = interior_point(&piece);
+                let mut part = cell.clone();
+                part.kind = CellKind::FreePoly;
+                part.center = center;
+                part.sides = 0;
+                part.angle_deg = 0.;
+                part.slot_half_len = 0.;
+                part.outer_radius = radius_sq(&piece, center).sqrt();
+                part.check_points.clear();
+                part.arc_outline.clear();
+                part.vertices = piece;
+                target.push(part);
+            }
+        }
+    }
+    if batch2.is_empty() {
+        None
+    } else {
+        Some((batch1, batch2))
     }
 }
 
@@ -529,14 +680,14 @@ fn half_planes(
         && !spec.is_fibonacci()
         && !spec.is_gradient()
         && !spec.is_packed()
+        && !spec.is_pinwheel_square()
         && !spec.is_aperture_triangle()
+        && !spec.is_aperture_kagome()
+        && !spec.is_pinwheel_kagome()
+        && !spec.is_span_stripe()
         && !matches!(
             spec.shape,
-            CellShape::Voronoi
-                | CellShape::IceRay
-                | CellShape::LeafVein
-                | CellShape::Concentric
-                | CellShape::Stripe
+            CellShape::Voronoi | CellShape::IceRay | CellShape::LeafVein | CellShape::Concentric
         );
     let mut planes = Vec::with_capacity(poly.len());
     for (a, b) in edges2(poly) {
@@ -553,10 +704,25 @@ fn half_planes(
         if snap && len >= px.min(py) * 0.55 {
             let [x, y] = rot2(normal, -radians(spec.angle_deg));
             let origin = dot2(reference, normal);
+            let max_snap = if spec.is_rosette_clover()
+                || spec.is_styled_slot()
+                || spec.is_twill_diamond()
+                || spec.is_shutter_kagome()
+                || spec.is_swirl_triangle()
+                || spec.is_flame_seigaiha()
+                || spec.is_fountain_seigaiha()
+                || spec.is_plume_seigaiha()
+                || spec.is_styled_y_chevron()
+                || (spec.shape == CellShape::Shippo && spec.shippo_style == ShippoStyle::Swirl)
+            {
+                (spec.size + spec.web) * 0.24
+            } else {
+                f64::INFINITY
+            };
             let snap_line = |step: f64, pitch: f64| {
                 let k = ((rhs - origin + 1e-6) / step).floor();
                 let line = origin + k * step;
-                if rhs - line <= pitch * 0.24 {
+                if rhs - line <= (pitch * 0.24).min(max_snap) {
                     line
                 } else {
                     rhs
@@ -567,19 +733,46 @@ fn half_planes(
                 let interlock = (spec.shape == CellShape::Shippo
                     && matches!(
                         spec.shippo_style,
-                        ShippoStyle::Classic | ShippoStyle::Interlocking
+                        ShippoStyle::Classic | ShippoStyle::Interlocking | ShippoStyle::Jali
                     ))
-                    || spec.is_lattice_quatrefoil()
+                    || spec.is_lattice_clover()
+                    || spec.is_blossom_clover()
+                    || spec.is_moroccan_clover()
+                    || spec.is_lattice_square()
+                    || spec.is_deco_square()
+                    || spec.is_fretwork_square()
+                    || spec.is_mosaic_square()
+                    || spec.is_kite_square()
+                    || spec.is_bowtie_square()
+                    || spec.is_chevron_stripe()
                     || spec.is_pinwheel_diamond()
                     || spec.is_styled_triangle()
-                    || (spec.shape == CellShape::Seigaiha
-                        || (spec.shape == CellShape::Diamond && !spec.is_interlaced_diamond())
+                    || spec.is_star_kagome()
+                    || spec.is_shutter_kagome()
+                    || spec.is_crystal_kumiko()
+                    || spec.is_styled_y_chevron()
+                    || ((spec.shape == CellShape::Seigaiha && !spec.is_flame_seigaiha())
+                        || (spec.shape == CellShape::Diamond
+                            && !spec.is_interlaced_diamond()
+                            && !spec.is_weave_diamond()
+                            && !spec.is_twill_diamond())
                         || (spec.shape == CellShape::Polygon
                             && spec.dot_grid == DotGrid::Hexagonal))
                         && py * 0.5 < nominal.outer_radius - 1e-4;
                 rhs = snap_line(if interlock { py } else { py * 0.5 }, py);
             } else if x.abs() > 0.985 && px > 1e-3 {
-                rhs = snap_line(px * 0.5, px);
+                rhs = if spec.is_lattice_square()
+                    || spec.is_deco_square()
+                    || spec.is_fretwork_square()
+                    || spec.is_mosaic_square()
+                    || spec.is_kite_square()
+                    || spec.is_bowtie_square()
+                    || spec.is_arrow_y_chevron()
+                {
+                    snap_line(py, py)
+                } else {
+                    snap_line(px * 0.5, px)
+                };
             }
         }
         planes.push(HalfPlane { a, b, normal, rhs });
@@ -725,10 +918,12 @@ pub fn clip_cells_to_boundary(
     if candidates.is_empty() || outer.len() < 3 {
         return candidates;
     }
-    if spec.shape == CellShape::Stripe {
+    if spec.is_span_stripe() {
         return super::stripe::clip(candidates, outer, holes, spec, margin, skip_x);
     }
-    let whole_seigaiha = spec.shape == CellShape::Seigaiha && spec.clip == CellClip::Whole;
+    let whole_seigaiha = spec.shape == CellShape::Seigaiha
+        && !spec.is_flame_seigaiha()
+        && spec.clip == CellClip::Whole;
     let seigaiha_expected = if whole_seigaiha {
         seigaiha::fan_band_count(&candidates)
     } else {
@@ -801,6 +996,22 @@ pub fn clip_cells_to_boundary(
             (eff * 0.08).clamp(0.04, 0.22),
             (eff * 0.16).clamp(0.08, 0.45),
         )
+    } else if spec.is_weave_diamond() {
+        let k = 0.25 + 0.80 * spec.diamond_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * k.min(1.)).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_twill_diamond() {
+        let k = 0.50 + 1.20 * spec.diamond_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * k.min(1.)).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
     } else if spec.is_trapezoid_triangle() {
         let eff = (spec.size * 0.5).max(0.2);
         (
@@ -816,6 +1027,51 @@ pub fn clip_cells_to_boundary(
             (eff * 0.08).clamp(0.04, 0.22),
             (eff * 0.16).clamp(0.08, 0.45),
         )
+    } else if spec.is_swirl_triangle() {
+        let eff = (spec.size * 0.5).max(0.2);
+        (
+            (eff * eff * 0.25).max(0.06),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_aperture_kagome() {
+        let alpha = 0.25 + 0.50 * spec.kagome_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * (2. * alpha).min(1. - alpha)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_pinwheel_kagome() {
+        let r = spec.kagome_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * (0.5 + r).min(0.75 - 0.5 * r)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_star_kagome() {
+        let eff = (spec.size * 0.5).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_shutter_kagome() {
+        let r = spec.kagome_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * (0.25 + 0.50 * r).min(0.65 - 0.50 * r)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_crystal_kumiko() {
+        let eff = (spec.size / 3_f64.sqrt()).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
     } else if spec.has_circle_gaps() {
         let eff = (spec.size * 0.25).max(0.2);
         (
@@ -823,22 +1079,142 @@ pub fn clip_cells_to_boundary(
             (eff * 0.08).clamp(0.04, 0.22),
             (eff * 0.16).clamp(0.08, 0.45),
         )
-    } else if spec.is_lattice_quatrefoil() {
+    } else if spec.is_lattice_clover() {
         let eff = (spec.size * 0.25 - spec.web * 0.5).max(0.2);
         (
             (eff * eff * 0.25).max(0.06),
             (eff * 0.08).clamp(0.04, 0.22),
             (eff * 0.16).clamp(0.08, 0.45),
         )
+    } else if spec.is_petal_clover() {
+        let eff = (spec.size * 0.25).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_blossom_clover() {
+        let eff = (spec.size * 0.5).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_moroccan_clover() {
+        let eff = (spec.size * 0.24).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_rosette_clover() {
+        let eff = (spec.size * 0.26).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_styled_slot() {
+        let eff = (spec.size * 0.35).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_fountain_seigaiha() || spec.is_plume_seigaiha() {
+        let eff = (spec.size * 0.28).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.04),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
     } else if spec.shape == CellShape::Shippo
         && matches!(
             spec.shippo_style,
-            ShippoStyle::Double | ShippoStyle::Interlocking
+            ShippoStyle::Double
+                | ShippoStyle::Interlocking
+                | ShippoStyle::Jali
+                | ShippoStyle::Swirl
         )
     {
         let eff = (spec.size * 0.35).max(0.2);
         (
             (eff * eff * 0.25).max(0.08),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_pinwheel_square() {
+        let eff = (spec.size * spec.square_ratio.clamp(0.15, 0.85)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_lattice_square() {
+        let eff = (spec.size * (0.06 + 0.32 * spec.square_ratio.clamp(0.15, 0.85))).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_tumbled_square() {
+        let eff = (spec.size * 0.35 - spec.web * 0.8).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_deco_square() {
+        let eff = (spec.size * 0.5 - spec.web * std::f64::consts::FRAC_1_SQRT_2).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_fretwork_square() {
+        let alpha = 0.25 + 0.50 * spec.square_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * (2. * alpha).min(1. - alpha)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_tic_tac_toe_square() {
+        let eff = tic_tac_toe::min_feature_width(spec.size);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_sudoku_square() {
+        let eff = sudoku::min_feature_width(spec.size);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_mosaic_square() {
+        let r = spec.square_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * (0.30 + 0.40 * r).min(0.35)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_kite_square() {
+        let r = spec.square_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * (0.35 + 0.65 * r)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
+    } else if spec.is_bowtie_square() {
+        let r = spec.square_ratio.clamp(0.15, 0.85);
+        let k = 0.20 + 0.50 * r;
+        let eff = (spec.size * (1. - k)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
             (eff * 0.08).clamp(0.04, 0.22),
             (eff * 0.16).clamp(0.08, 0.45),
         )
@@ -916,7 +1292,7 @@ pub fn clip_cells_to_boundary(
             out.push(cell);
             continue;
         }
-        if spec.clip == CellClip::Whole || cell.kind == CellKind::Quatrefoil {
+        if spec.clip == CellClip::Whole || cell.kind == CellKind::Clover {
             continue;
         }
         if !holes_clear {
@@ -953,6 +1329,11 @@ pub fn clip_cells_to_boundary(
         }
         if spec.shape == CellShape::YChevron
             || spec.is_orthogonal_ice_ray()
+            || spec.is_tic_tac_toe_square()
+            || spec.is_sudoku_square()
+            || spec.is_mosaic_square()
+            || spec.is_bowtie_square()
+            || spec.is_star_kagome()
             || spec.is_interlaced_diamond()
             || spec.is_chevron_diamond()
             || spec.is_bracketed_diamond()
@@ -1498,5 +1879,66 @@ mod tests {
             assert!(c.center[0].abs() + r <= 35.0 - 1.5 + 1e-5);
             assert!(c.center[1].abs() + r <= 25.0 - 1.5 + 1e-5);
         }
+    }
+
+    #[test]
+    fn split_wide_for_cylinder_slices_wide_z_bars_and_preserves_exact_arc_landing() {
+        let r = 12.0;
+        let w = TAU * r;
+        let domain = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 25.,
+        };
+        let spec = GridSpec {
+            shape: CellShape::YChevron,
+            y_chevron_style: YChevronStyle::Star,
+            size: 8.0,
+            web: 1.5,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let rect = [
+            [-w * 0.5, 0.],
+            [w * 0.5, 0.],
+            [w * 0.5, 25.],
+            [-w * 0.5, 25.],
+        ];
+        let clipped = clip_cells_to_boundary(
+            generate_cells(domain, &spec, 1.5),
+            &rect,
+            &[],
+            &spec,
+            1.5,
+            true,
+        );
+        let (b1, b2) = split_wide_for_cylinder(&clipped, r).expect("wide Z-bars must split");
+        assert!(!b1.is_empty() && !b2.is_empty());
+        let max_span = 0.65 * r + 0.35;
+        for c in b1.iter().chain(&b2) {
+            let b = bounds(&c.vertices);
+            assert!(
+                b.u_max - b.u_min <= max_span,
+                "slice span {} > {max_span}",
+                b.u_max - b.u_min
+            );
+            assert!(poly_area2(&c.vertices) > 0.);
+        }
+        // Verify prewarp_cylinder_u inverse exactness: cx + r * asin((wx - cx) / r) == x.
+        let orig = vec![[0., 0.], [7., 0.], [7., 3.], [0., 3.]];
+        let mut warped = orig.clone();
+        prewarp_cylinder_u(&mut warped, r);
+        let cx = poly_centroid_x(&warped);
+        for (o, wpt) in orig.iter().zip(&warped) {
+            let landed = cx + r * ((wpt[0] - cx) / r).asin();
+            assert!(
+                (landed - o[0]).abs() < 1e-6,
+                "landed={landed} vs orig={}",
+                o[0]
+            );
+        }
+        // Narrow cells on a large cylinder should not split.
+        assert!(split_wide_for_cylinder(&clipped, 80.0).is_none());
     }
 }

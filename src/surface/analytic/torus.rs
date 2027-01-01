@@ -134,7 +134,7 @@ pub(in crate::surface) fn torus(ctx: &mut Context, i: &FaceInput, p: &Params) ->
                 ..spec
             };
             let patch_margin = margin.max(spec.web * 0.4);
-            let mut cells = if s.shape == CellShape::Stripe {
+            let mut cells = if s.is_span_stripe() {
                 rectangular(centered(w, h), &s, patch_margin, false)
             } else {
                 let mut cells = generate_cells(centered(w, h), &s, patch_margin);
