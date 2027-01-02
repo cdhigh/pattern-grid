@@ -1,9 +1,9 @@
 {
   "id": "pattern-grid",
   "name": "Pattern Grid",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "min_host_version": "0.71.0",
-  "description": "Creates editable cut or raised patterns across 18 shapes & 70+ styles (polygon, square, diamond, circle, concentric, slot, clover, Seigaiha, Shippo, Kumiko, Kagome, cube, Y-chevron, ice ray, Voronoi, leaf vein) on flat & curved faces.",
+  "description": "Creates editable cut or raised patterns across 18 shapes & 75+ styles (polygon, square, diamond, circle, concentric, slot, clover, Seigaiha, Shippo, Kumiko, Kagome, cube, Y-chevron, ice ray, Voronoi, leaf vein) on flat & curved faces.",
   "capabilities": [
     "commands@0.2",
     "storage@0.1",
@@ -516,6 +516,34 @@
       ],
       "x-solidcraft-visible-when": { "field": "shape", "eq": "kumiko" }
     },
+    "cube_style": {
+      "type": "string",
+      "title": "Style",
+      "description": "Classic uniform isometric cubes (with optional parallel stripes), Shaded 3-tone optical-depth cubes (open top face, louvered left face, cross-hatched right face), Hollow recessed cube-in-cube frames, Beveled chamfered 3D blocks with front corner triangles, or Stepped concentric 3D terrace staircase cubes.",
+      "default": "classic",
+      "oneOf": [
+        { "const": "classic", "title": "Classic", "x-solidcraft-swatch": "icons/isometric_cube.png" },
+        { "const": "shaded", "title": "Shaded", "x-solidcraft-swatch": "icons/isometric_cube_shaded.png" },
+        { "const": "hollow", "title": "Hollow", "x-solidcraft-swatch": "icons/isometric_cube_hollow.png" },
+        { "const": "beveled", "title": "Beveled", "x-solidcraft-swatch": "icons/isometric_cube_beveled.png" },
+        { "const": "stepped", "title": "Stepped", "x-solidcraft-swatch": "icons/isometric_cube_stepped.png" }
+      ],
+      "x-solidcraft-visible-when": { "field": "shape", "eq": "isometric_cube" }
+    },
+    "cube_ratio": {
+      "type": "number",
+      "title": "Inner ratio",
+      "description": "Balance between inner recessed cube / corner bevel size and surrounding cube faces (0.5 = balanced default).",
+      "default": 0.5,
+      "minimum": 0.15,
+      "maximum": 0.85,
+      "x-solidcraft-visible-when": {
+        "all": [
+          { "field": "shape", "eq": "isometric_cube" },
+          { "field": "cube_style", "in": ["hollow", "beveled"] }
+        ]
+      }
+    },
     "y_chevron_style": {
       "type": "string",
       "title": "Style",
@@ -570,7 +598,7 @@
     "stripes": {
       "type": "integer",
       "title": "Stripes",
-      "description": "Number of parallel stripes per face/tile (1 = solid cell for square/cube/ice ray, 2–8 = hatched cells; for Deco square, 2–8 = nested square layers; for Plaid diamond, 1–8 = narrow stripes per diagonal band).",
+      "description": "Number of parallel stripes per face/tile (1 = solid cell for square/cube/ice ray, 2–8 = hatched cells; for Shaded isometric cube, 2–8 = louver and cross-hatch subdivisions; for Stepped isometric cube, 2–8 = concentric terrace steps; for Deco square, 2–8 = nested square layers; for Plaid diamond, 1–8 = narrow stripes per diagonal band).",
       "default": 1,
       "minimum": 1,
       "maximum": 8,
@@ -595,6 +623,24 @@
         },
         {
           "when": {
+            "all": [
+              { "field": "shape", "eq": "isometric_cube" },
+              { "field": "cube_style", "eq": "shaded" }
+            ]
+          },
+          "value": 2
+        },
+        {
+          "when": {
+            "all": [
+              { "field": "shape", "eq": "isometric_cube" },
+              { "field": "cube_style", "eq": "stepped" }
+            ]
+          },
+          "value": 3
+        },
+        {
+          "when": {
             "not": {
               "any": [
                 {
@@ -608,6 +654,12 @@
                     { "field": "shape", "eq": "square" },
                     { "field": "square_style", "eq": "deco" }
                   ]
+                },
+                {
+                  "all": [
+                    { "field": "shape", "eq": "isometric_cube" },
+                    { "field": "cube_style", "in": ["shaded", "stepped"] }
+                  ]
                 }
               ]
             }
@@ -617,7 +669,12 @@
       ],
       "x-solidcraft-visible-when": {
         "any": [
-          { "field": "shape", "eq": "isometric_cube" },
+          {
+            "all": [
+              { "field": "shape", "eq": "isometric_cube" },
+              { "not": { "field": "cube_style", "in": ["hollow", "beveled"] } }
+            ]
+          },
           {
             "all": [
               { "field": "shape", "eq": "square" },
@@ -1315,6 +1372,8 @@
             "kagome_style": { "$ref": "#/$defs/kagome_style" },
             "kagome_ratio": { "$ref": "#/$defs/kagome_ratio" },
             "kumiko_style": { "$ref": "#/$defs/kumiko_style" },
+            "cube_style": { "$ref": "#/$defs/cube_style" },
+            "cube_ratio": { "$ref": "#/$defs/cube_ratio" },
             "y_chevron_style": { "$ref": "#/$defs/y_chevron_style" },
             "voronoi_style": { "$ref": "#/$defs/voronoi_style" },
             "concentric_style": { "$ref": "#/$defs/concentric_style" },
@@ -1408,6 +1467,8 @@
             "kagome_style": { "$ref": "#/$defs/kagome_style" },
             "kagome_ratio": { "$ref": "#/$defs/kagome_ratio" },
             "kumiko_style": { "$ref": "#/$defs/kumiko_style" },
+            "cube_style": { "$ref": "#/$defs/cube_style" },
+            "cube_ratio": { "$ref": "#/$defs/cube_ratio" },
             "y_chevron_style": { "$ref": "#/$defs/y_chevron_style" },
             "voronoi_style": { "$ref": "#/$defs/voronoi_style" },
             "concentric_style": { "$ref": "#/$defs/concentric_style" },

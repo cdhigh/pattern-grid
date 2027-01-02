@@ -2,17 +2,20 @@
 use std::{env, fs, path::Path, process::Command};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dev = env::args().skip(1).any(|a| a == "--dev");
     let root = env::var_os("CARGO_MANIFEST_DIR")
         .and_then(|dir| Path::new(&dir).parent().map(Path::to_path_buf))
         .unwrap_or(env::current_dir()?);
     env::set_current_dir(&root)?;
     let target = root.join("target");
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let profile = if dev { "wasm-dev" } else { "release" };
     let status = Command::new(cargo)
         .args([
             "build",
             "--locked",
-            "--release",
+            "--profile",
+            profile,
             "--target",
             "wasm32-unknown-unknown",
             "-p",
@@ -24,7 +27,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !status.success() {
         return Err("Wasm compilation failed".into());
     }
-    let module = fs::read(target.join("wasm32-unknown-unknown/release/pattern_grid.wasm"))?;
+    let module = fs::read(target.join(format!(
+        "wasm32-unknown-unknown/{profile}/pattern_grid.wasm"
+    )))?;
     let component = wit_component::ComponentEncoder::default()
         .module(&module)?
         .validate(true)

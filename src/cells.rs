@@ -20,7 +20,7 @@ mod sudoku;
 mod tic_tac_toe;
 mod wave;
 pub use clip::clip_cells_to_boundary;
-pub(crate) use clip::split_wide_for_cylinder;
+pub(crate) use clip::{prewarp_cylinder_u, split_wide_for_cylinder};
 pub(crate) use fibonacci::MIN_SPACING as FIBONACCI_MIN_SPACING;
 pub use fillet::{apply_corner_radius, cell_area};
 pub use gradient::generate_bounded as generate_gradient_bounded;
@@ -226,6 +226,17 @@ pub enum KumikoStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CubeStyle {
+    #[default]
+    Classic,
+    Shaded,
+    Hollow,
+    Beveled,
+    Stepped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum YChevronStyle {
     #[default]
     Classic,
@@ -297,6 +308,8 @@ pub struct GridSpec {
     pub kagome_style: KagomeStyle,
     pub kagome_ratio: f64,
     pub kumiko_style: KumikoStyle,
+    pub cube_style: CubeStyle,
+    pub cube_ratio: f64,
     pub y_chevron_style: YChevronStyle,
     pub voronoi_style: VoronoiStyle,
     pub concentric_style: ConcentricStyle,
@@ -347,6 +360,8 @@ impl Default for GridSpec {
             kagome_style: KagomeStyle::Classic,
             kagome_ratio: 0.5,
             kumiko_style: KumikoStyle::Classic,
+            cube_style: CubeStyle::Classic,
+            cube_ratio: 0.5,
             y_chevron_style: YChevronStyle::Classic,
             voronoi_style: VoronoiStyle::Classic,
             concentric_style: ConcentricStyle::Classic,
@@ -518,6 +533,22 @@ impl GridSpec {
 
     pub(crate) fn is_crystal_kumiko(&self) -> bool {
         self.shape == CellShape::Kumiko && self.kumiko_style == KumikoStyle::Crystal
+    }
+
+    pub(crate) fn is_shaded_cube(&self) -> bool {
+        self.shape == CellShape::IsometricCube && self.cube_style == CubeStyle::Shaded
+    }
+
+    pub(crate) fn is_hollow_cube(&self) -> bool {
+        self.shape == CellShape::IsometricCube && self.cube_style == CubeStyle::Hollow
+    }
+
+    pub(crate) fn is_beveled_cube(&self) -> bool {
+        self.shape == CellShape::IsometricCube && self.cube_style == CubeStyle::Beveled
+    }
+
+    pub(crate) fn is_stepped_cube(&self) -> bool {
+        self.shape == CellShape::IsometricCube && self.cube_style == CubeStyle::Stepped
     }
 
     pub(crate) fn is_pinwheel_y_chevron(&self) -> bool {
@@ -1421,7 +1452,14 @@ pub fn lattice_pitch(spec: &GridSpec) -> LatticePitch {
             (p - web / 3_f64.sqrt()).max(0.1),
         ),
         IsometricCube => {
-            let h = size + spec.cube_stripes.clamp(1, 8) as f64 * web;
+            let n = if spec.is_hollow_cube() || spec.is_beveled_cube() {
+                2
+            } else if spec.is_shaded_cube() || spec.is_stepped_cube() {
+                spec.cube_stripes.clamp(2, 8)
+            } else {
+                spec.cube_stripes.clamp(1, 8)
+            };
+            let h = size + n as f64 * web;
             (
                 2. * h,
                 3_f64.sqrt() * h,
@@ -2186,26 +2224,211 @@ fn templates(spec: &GridSpec, r_eff: f64, flip: bool) -> Vec<Template> {
     }
     if spec.shape == IsometricCube {
         // Rhombille (isometric cube) tiling: three 60/120-degree rhombuses per
-        // hexagonal lattice point, each optionally subdivided into `stripes`
-        // parallel slots oriented with 3-fold rotational symmetry.
-        let n = spec.cube_stripes.clamp(1, 8);
+        // hexagonal lattice point.
+        // - Classic: all 3 faces share `stripes` parallel slots with 3-fold symmetry.
+        // - Shaded: 3-tone monochrome optical depth — open top rhombus (light),
+        //   `n` vertical louvers on the left face (mid), and an `n x n` cross-hatched
+        //   rhombus grid on the right face (dark), keeping exact uniform `web` ribs.
+        // - Hollow: recessed 3D cube-in-cube — each face splits into a smaller front-corner
+        //   rhombus and a wrapping 6-vertex L-chevron frame controlled by `cube_ratio`.
+        // - Beveled: chamfered 3D blocks — each cube's front corner is truncated into an
+        //   equilateral triangle framed by 3 strictly convex pentagonal faces (`cube_ratio`).
+        // - Stepped: concentric multi-step 3D terrace cubes — each face nests an inner
+        //   front-corner rhombus inside `n - 1` uniform-width 6-vertex L-chevron frames.
         let h = r_eff;
         let sqrt3 = 3_f64.sqrt();
         let a = 2. * h / sqrt3;
         let delta = spec.web / sqrt3;
         let s0 = delta;
         let s1 = a - delta;
-        let step = a / n as f64;
-        let stripe_w = h / n as f64 - spec.web;
-        if s1 - s0 < 0.1 || stripe_w < 0.08 {
-            return vec![];
-        }
-        let mut out = Vec::with_capacity(3 * n);
         let base = radians(spec.angle_deg + 30.);
         let dirs: [Vec2; 3] = std::array::from_fn(|k| {
             let (s, c) = (base + k as f64 * (TAU / 3.)).sin_cos();
             [c, s]
         });
+        if spec.is_hollow_cube() {
+            let r = spec.cube_ratio.clamp(0.15, 0.85);
+            let clear = h - 2. * spec.web;
+            let w_in = r * clear;
+            let w_out = (1. - r) * clear;
+            if s1 - s0 < 0.1 || w_in < 0.08 || w_out < 0.08 {
+                return vec![];
+            }
+            let m0 = s0 + 2. * w_in / sqrt3;
+            let m1 = m0 + 2. * delta;
+            if m0 - s0 < 0.08 || s1 - m1 < 0.08 {
+                return vec![];
+            }
+            let mut out = Vec::with_capacity(6);
+            for k in 0..3 {
+                let u = dirs[k];
+                let v = dirs[(k + 1) % 3];
+                let pt = |s: f64, t: f64| [s * u[0] + t * v[0], s * u[1] + t * v[1]];
+                // Inner recessed cube face rhombus at the front corner.
+                let inner_verts = vec![pt(s0, s0), pt(m0, s0), pt(m0, m0), pt(s0, m0)];
+                let mut inner = free_poly(inner_verts, w_in);
+                inner.sides = 4;
+                out.push(Template::new(inner));
+                // Outer 6-vertex L-chevron frame wrapping the inner cube (strictly CCW).
+                let l_verts = vec![
+                    pt(m1, s0),
+                    pt(s1, s0),
+                    pt(s1, s1),
+                    pt(s0, s1),
+                    pt(s0, m1),
+                    pt(m1, m1),
+                ];
+                let mut frame = free_poly(l_verts, w_out);
+                let elbow = pt(0.5 * (m1 + s1), 0.5 * (m1 + s1));
+                frame.center = elbow;
+                frame.outer_radius = radius_sq(&frame.vertices, elbow).sqrt();
+                frame.sides = 6;
+                out.push(Template::new(frame));
+            }
+            return out;
+        }
+        if spec.is_beveled_cube() {
+            let r = spec.cube_ratio.clamp(0.15, 0.85);
+            let span = a - 2. * spec.web;
+            if s1 - s0 < 0.1 || span < 0.2 {
+                return vec![];
+            }
+            let c_rib = spec.web + r * span;
+            let c_in = c_rib - spec.web;
+            let c_out = c_rib + spec.web;
+            if c_in < 0.12 || s1 - (c_out - delta) < 0.08 {
+                return vec![];
+            }
+            let mut out = Vec::with_capacity(4);
+            // Central equilateral triangle truncating the front vertex (strictly CCW).
+            let tri_verts = vec![
+                [dirs[0][0] * c_in, dirs[0][1] * c_in],
+                [dirs[1][0] * c_in, dirs[1][1] * c_in],
+                [dirs[2][0] * c_in, dirs[2][1] * c_in],
+            ];
+            let mut tri = free_poly(tri_verts, c_in);
+            tri.sides = 3;
+            out.push(Template::new(tri));
+            // 3 strictly convex beveled pentagonal cube faces.
+            let c_edge = c_out - delta;
+            let face_diam = (s1 - c_edge).min(h - spec.web).max(0.1);
+            for k in 0..3 {
+                let u = dirs[k];
+                let v = dirs[(k + 1) % 3];
+                let pt = |s: f64, t: f64| [s * u[0] + t * v[0], s * u[1] + t * v[1]];
+                let verts = vec![
+                    pt(c_edge, s0),
+                    pt(s1, s0),
+                    pt(s1, s1),
+                    pt(s0, s1),
+                    pt(s0, c_edge),
+                ];
+                let mut cell = free_poly(verts, face_diam);
+                cell.sides = 5;
+                out.push(Template::new(cell));
+            }
+            return out;
+        }
+        if spec.is_stepped_cube() {
+            let n = spec.cube_stripes.clamp(2, 8);
+            let step = a / n as f64;
+            let band_w = h / n as f64 - spec.web;
+            if s1 - s0 < 0.1 || band_w < 0.08 || step - 2. * delta < 0.08 {
+                return vec![];
+            }
+            let mut out = Vec::with_capacity(3 * n);
+            let m0 = step - delta;
+            for k in 0..3 {
+                let u = dirs[k];
+                let v = dirs[(k + 1) % 3];
+                let pt = |s: f64, t: f64| [s * u[0] + t * v[0], s * u[1] + t * v[1]];
+                // Innermost front-corner rhombus (layer 0).
+                let inner_verts = vec![pt(s0, s0), pt(m0, s0), pt(m0, m0), pt(s0, m0)];
+                let mut inner = free_poly(inner_verts, band_w);
+                inner.sides = 4;
+                out.push(Template::new(inner));
+                // Concentric 6-vertex L-chevron terrace frames (layers 1..n).
+                for i in 1..n {
+                    let m_in = i as f64 * step + delta;
+                    let m_out = (i + 1) as f64 * step - delta;
+                    let l_verts = vec![
+                        pt(m_in, s0),
+                        pt(m_out, s0),
+                        pt(m_out, m_out),
+                        pt(s0, m_out),
+                        pt(s0, m_in),
+                        pt(m_in, m_in),
+                    ];
+                    let mut frame = free_poly(l_verts, band_w);
+                    let elbow = pt(0.5 * (m_in + m_out), 0.5 * (m_in + m_out));
+                    frame.center = elbow;
+                    frame.outer_radius = radius_sq(&frame.vertices, elbow).sqrt();
+                    frame.sides = 6;
+                    out.push(Template::new(frame));
+                }
+            }
+            return out;
+        }
+        let shaded = spec.is_shaded_cube();
+        let n = if shaded {
+            spec.cube_stripes.clamp(2, 8)
+        } else {
+            spec.cube_stripes.clamp(1, 8)
+        };
+        let step = a / n as f64;
+        let stripe_w = h / n as f64 - spec.web;
+        if s1 - s0 < 0.1 || stripe_w < 0.08 {
+            return vec![];
+        }
+        if shaded {
+            let mut out = Vec::with_capacity(1 + n + n * n);
+            let push_quad = |out: &mut Vec<Template>,
+                             u: Vec2,
+                             v: Vec2,
+                             u0: f64,
+                             u1: f64,
+                             v0: f64,
+                             v1: f64,
+                             diam: f64| {
+                if u1 - u0 < 0.08 || v1 - v0 < 0.08 {
+                    return;
+                }
+                let pt = |s: f64, t: f64| [s * u[0] + t * v[0], s * u[1] + t * v[1]];
+                let verts = vec![pt(u0, v0), pt(u1, v0), pt(u1, v1), pt(u0, v1)];
+                let mut cell = free_poly(verts, diam);
+                cell.sides = 4;
+                out.push(Template::new(cell));
+            };
+            // Top face (k = 0): single full open rhombus (brightest).
+            push_quad(
+                &mut out,
+                dirs[0],
+                dirs[1],
+                s0,
+                s1,
+                s0,
+                s1,
+                (h - spec.web).max(stripe_w),
+            );
+            // Left face (k = 1): `n` parallel vertical louvers along dirs[2] (mid tone).
+            for i in 0..n {
+                let u0 = i as f64 * step + delta;
+                let u1 = (i + 1) as f64 * step - delta;
+                push_quad(&mut out, dirs[1], dirs[2], u0, u1, s0, s1, stripe_w);
+            }
+            // Right face (k = 2): `n x n` cross-hatched mini-rhombuses (darkest).
+            for i in 0..n {
+                let u0 = i as f64 * step + delta;
+                let u1 = (i + 1) as f64 * step - delta;
+                for j in 0..n {
+                    let v0 = j as f64 * step + delta;
+                    let v1 = (j + 1) as f64 * step - delta;
+                    push_quad(&mut out, dirs[2], dirs[0], u0, u1, v0, v1, stripe_w);
+                }
+            }
+            return out;
+        }
+        let mut out = Vec::with_capacity(3 * n);
         for k in 0..3 {
             let u = dirs[k];
             let v = dirs[(k + 1) % 3];
@@ -4148,7 +4371,7 @@ mod tests {
             (Slot, 6, 23, 13, 3980.86208),
             (Clover, 6, 22, 18, 1496.48519),
             (Triangle, 6, 38, 27, 18970.51101),
-            (Kumiko, 6, 92, 56, 31903.97316),
+            (Kumiko, 6, 92, 58, 36006.75783),
             (Polygon, 8, 42, 42, 26488.78566),
             (Voronoi, 6, 27, 27, 15785.55126),
         ];
@@ -4742,6 +4965,511 @@ mod tests {
         let spec = GridSpec {
             shape: CellShape::IsometricCube,
             cube_stripes: 6,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let cols = (w / lattice_pitch(&spec).pitch_x).round().max(3.) as usize;
+        let cells = clip_cells_to_boundary(
+            generate_cells(cyl, &spec, 1.5),
+            &rect,
+            &[],
+            &spec,
+            1.5,
+            true,
+        );
+        assert!(!cells.is_empty());
+        assert_eq!(cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn shaded_isometric_cube_preserves_exact_web_3tone_density_clip_fillet_and_wrap() {
+        let d = Domain2D {
+            u_min: -45.,
+            u_max: 45.,
+            v_min: -35.,
+            v_max: 35.,
+        };
+        let outer = [[-45., -35.], [45., -35.], [45., 35.], [-45., 35.]];
+        let web = 1.5;
+        for stripes in [2usize, 3, 4] {
+            let spec = GridSpec {
+                shape: CellShape::IsometricCube,
+                cube_style: CubeStyle::Shaded,
+                cube_stripes: stripes,
+                center_origin: true,
+                size: 6.,
+                web,
+                corner_radius: 0.2,
+                ..Default::default()
+            };
+            assert!(spec.is_shaded_cube());
+            assert!(spec.supports_corner_radius());
+            assert!(spec.supports_corner_style());
+            assert!(spec.centered_motif());
+            assert!(!spec.supports_edge_fade());
+
+            let cells = generate_cells(d, &spec, 1.5);
+            let cube: Vec<&CellCandidate> = cells
+                .iter()
+                .filter(|c| {
+                    c.lattice
+                        .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+                })
+                .collect();
+            // 1 open top rhombus + n left louvers + n^2 right cross-hatch rhombuses.
+            assert_eq!(cube.len(), 1 + stripes + stripes * stripes);
+            for c in &cube {
+                assert_eq!(c.vertices.len(), 4);
+                assert!(poly_area2(&c.vertices) > 0., "strictly CCW");
+                assert!(is_convex_ccw2(&c.vertices), "strictly convex");
+                assert!(point_in_poly2(&c.vertices, c.center));
+            }
+            // Verify strict 3-tone optical density progression: top > left > right open area.
+            let top_area = poly_area2(&cube[0].vertices);
+            let left_area: f64 = cube[1..1 + stripes]
+                .iter()
+                .map(|c| poly_area2(&c.vertices))
+                .sum();
+            let right_area: f64 = cube[1 + stripes..]
+                .iter()
+                .map(|c| poly_area2(&c.vertices))
+                .sum();
+            assert!(
+                top_area > left_area + 1e-3 && left_area > right_area + 1e-3,
+                "stripes={stripes}: expected top ({top_area:.2}) > left ({left_area:.2}) > right ({right_area:.2})"
+            );
+
+            // Verify exact uniform `web` clearance between every pair of neighboring openings.
+            let mut min_gap = f64::INFINITY;
+            for i in 0..cells.len() {
+                for j in (i + 1)..cells.len() {
+                    let a = &cells[i];
+                    let b = &cells[j];
+                    if dist_sq2(a.center, b.center)
+                        > (a.outer_radius + b.outer_radius + web * 2.0).powi(2)
+                    {
+                        continue;
+                    }
+                    for &p in &a.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&b.vertices, p));
+                    }
+                    for &p in &b.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&a.vertices, p));
+                    }
+                }
+            }
+            assert!(
+                (min_gap - web).abs() < 1e-6,
+                "stripes={stripes}: min_gap={min_gap} vs web={web}"
+            );
+
+            // Clipping + corner filleting preserve valid rounded arc outlines.
+            for clip in [CellClip::Snap, CellClip::Free] {
+                let s = GridSpec { clip, ..spec };
+                let mut clipped =
+                    clip_cells_to_boundary(cells.clone(), &outer, &[], &s, 1.5, false);
+                assert!(!clipped.is_empty());
+                apply_corner_radius(&mut clipped, &s);
+                assert!(
+                    clipped
+                        .iter()
+                        .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.),
+                    "stripes={stripes}, clip={clip:?}: expected rounded arc outlines"
+                );
+            }
+        }
+
+        // Seamless 360-degree cylinder periodicity.
+        let w = TAU * 45.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 55.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let spec = GridSpec {
+            shape: CellShape::IsometricCube,
+            cube_style: CubeStyle::Shaded,
+            cube_stripes: 2,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let cols = (w / lattice_pitch(&spec).pitch_x).round().max(3.) as usize;
+        let cells = clip_cells_to_boundary(
+            generate_cells(cyl, &spec, 1.5),
+            &rect,
+            &[],
+            &spec,
+            1.5,
+            true,
+        );
+        assert!(!cells.is_empty());
+        assert_eq!(cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn hollow_isometric_cube_preserves_exact_web_c3_symmetry_ratio_clip_fillet_and_wrap() {
+        let d = Domain2D {
+            u_min: -45.,
+            u_max: 45.,
+            v_min: -35.,
+            v_max: 35.,
+        };
+        let outer = [[-45., -35.], [45., -35.], [45., 35.], [-45., 35.]];
+        let web = 1.5;
+        for ratio in [0.15, 0.5, 0.85] {
+            let spec = GridSpec {
+                shape: CellShape::IsometricCube,
+                cube_style: CubeStyle::Hollow,
+                cube_ratio: ratio,
+                center_origin: true,
+                size: 6.,
+                web,
+                corner_radius: 0.2,
+                ..Default::default()
+            };
+            assert!(spec.is_hollow_cube());
+            assert!(spec.supports_corner_radius());
+            assert!(spec.supports_corner_style());
+            assert!(spec.centered_motif());
+            assert!(!spec.supports_edge_fade());
+
+            let cells = generate_cells(d, &spec, 1.5);
+            let cube: Vec<&CellCandidate> = cells
+                .iter()
+                .filter(|c| {
+                    c.lattice
+                        .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+                })
+                .collect();
+            // 3 inner rhombuses (4-gons) + 3 wrapping L-chevron frames (6-gons) = 6 openings.
+            assert_eq!(cube.len(), 6, "ratio={ratio}");
+            let quads = cube.iter().filter(|c| c.vertices.len() == 4).count();
+            let l_frames = cube.iter().filter(|c| c.vertices.len() == 6).count();
+            assert_eq!(quads, 3);
+            assert_eq!(l_frames, 3);
+            for c in &cube {
+                assert!(poly_area2(&c.vertices) > 0., "strictly CCW");
+                assert!(
+                    point_in_poly2(&c.vertices, c.center),
+                    "ratio={ratio}: center {:?} must lie strictly inside polygon",
+                    c.center
+                );
+            }
+
+            // Exact uniform `web` clearance between every pair of neighboring openings.
+            let mut min_gap = f64::INFINITY;
+            for i in 0..cells.len() {
+                for j in (i + 1)..cells.len() {
+                    let a = &cells[i];
+                    let b = &cells[j];
+                    if dist_sq2(a.center, b.center)
+                        > (a.outer_radius + b.outer_radius + web * 2.0).powi(2)
+                    {
+                        continue;
+                    }
+                    for &p in &a.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&b.vertices, p));
+                    }
+                    for &p in &b.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&a.vertices, p));
+                    }
+                }
+            }
+            assert!(
+                (min_gap - web).abs() < 1e-6,
+                "ratio={ratio}: min_gap={min_gap} vs web={web}"
+            );
+
+            // Clipping (including non-convex L-frame splits) + filleting preserve valid arc outlines.
+            for clip in [CellClip::Snap, CellClip::Free] {
+                let s = GridSpec { clip, ..spec };
+                let mut clipped =
+                    clip_cells_to_boundary(cells.clone(), &outer, &[], &s, 1.5, false);
+                assert!(!clipped.is_empty());
+                apply_corner_radius(&mut clipped, &s);
+                assert!(
+                    clipped
+                        .iter()
+                        .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.),
+                    "ratio={ratio}, clip={clip:?}: expected rounded arc outlines"
+                );
+            }
+        }
+
+        // Seamless 360-degree cylinder periodicity.
+        let w = TAU * 45.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 55.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let spec = GridSpec {
+            shape: CellShape::IsometricCube,
+            cube_style: CubeStyle::Hollow,
+            cube_ratio: 0.5,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let cols = (w / lattice_pitch(&spec).pitch_x).round().max(3.) as usize;
+        let cells = clip_cells_to_boundary(
+            generate_cells(cyl, &spec, 1.5),
+            &rect,
+            &[],
+            &spec,
+            1.5,
+            true,
+        );
+        assert!(!cells.is_empty());
+        assert_eq!(cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn beveled_isometric_cube_preserves_exact_web_c3_symmetry_ratio_clip_fillet_and_wrap() {
+        let d = Domain2D {
+            u_min: -45.,
+            u_max: 45.,
+            v_min: -35.,
+            v_max: 35.,
+        };
+        let outer = [[-45., -35.], [45., -35.], [45., 35.], [-45., 35.]];
+        let web = 1.5;
+        for ratio in [0.15, 0.5, 0.85] {
+            let spec = GridSpec {
+                shape: CellShape::IsometricCube,
+                cube_style: CubeStyle::Beveled,
+                cube_ratio: ratio,
+                center_origin: true,
+                size: 6.,
+                web,
+                corner_radius: 0.2,
+                ..Default::default()
+            };
+            assert!(spec.is_beveled_cube());
+            assert!(spec.supports_corner_radius());
+            assert!(spec.supports_corner_style());
+            assert!(spec.centered_motif());
+            assert!(!spec.supports_edge_fade());
+
+            let cells = generate_cells(d, &spec, 1.5);
+            let cube: Vec<&CellCandidate> = cells
+                .iter()
+                .filter(|c| {
+                    c.lattice
+                        .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+                })
+                .collect();
+            // 1 central equilateral triangle (3-gon) + 3 beveled pentagons (5-gons) = 4 openings.
+            assert_eq!(cube.len(), 4, "ratio={ratio}");
+            let tris = cube.iter().filter(|c| c.vertices.len() == 3).count();
+            let pentagons = cube.iter().filter(|c| c.vertices.len() == 5).count();
+            assert_eq!(tris, 1);
+            assert_eq!(pentagons, 3);
+            for c in &cube {
+                assert!(poly_area2(&c.vertices) > 0., "strictly CCW");
+                assert!(is_convex_ccw2(&c.vertices), "strictly convex");
+                assert!(
+                    point_in_poly2(&c.vertices, c.center),
+                    "ratio={ratio}: center {:?} must lie strictly inside polygon",
+                    c.center
+                );
+            }
+
+            // Exact uniform `web` clearance between every pair of neighboring openings.
+            let mut min_gap = f64::INFINITY;
+            for i in 0..cells.len() {
+                for j in (i + 1)..cells.len() {
+                    let a = &cells[i];
+                    let b = &cells[j];
+                    if dist_sq2(a.center, b.center)
+                        > (a.outer_radius + b.outer_radius + web * 2.0).powi(2)
+                    {
+                        continue;
+                    }
+                    for &p in &a.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&b.vertices, p));
+                    }
+                    for &p in &b.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&a.vertices, p));
+                    }
+                }
+            }
+            assert!(
+                (min_gap - web).abs() < 1e-6,
+                "ratio={ratio}: min_gap={min_gap} vs web={web}"
+            );
+
+            // Clipping + filleting preserve valid arc outlines.
+            for clip in [CellClip::Snap, CellClip::Free] {
+                let s = GridSpec { clip, ..spec };
+                let mut clipped =
+                    clip_cells_to_boundary(cells.clone(), &outer, &[], &s, 1.5, false);
+                assert!(!clipped.is_empty());
+                apply_corner_radius(&mut clipped, &s);
+                assert!(
+                    clipped
+                        .iter()
+                        .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.),
+                    "ratio={ratio}, clip={clip:?}: expected rounded arc outlines"
+                );
+            }
+        }
+
+        // Seamless 360-degree cylinder periodicity.
+        let w = TAU * 45.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 55.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let spec = GridSpec {
+            shape: CellShape::IsometricCube,
+            cube_style: CubeStyle::Beveled,
+            cube_ratio: 0.5,
+            wrap_width: Some(w),
+            ..Default::default()
+        };
+        let cols = (w / lattice_pitch(&spec).pitch_x).round().max(3.) as usize;
+        let cells = clip_cells_to_boundary(
+            generate_cells(cyl, &spec, 1.5),
+            &rect,
+            &[],
+            &spec,
+            1.5,
+            true,
+        );
+        assert!(!cells.is_empty());
+        assert_eq!(cells.len() % cols, 0);
+    }
+
+    #[test]
+    fn stepped_isometric_cube_preserves_exact_web_c3_symmetry_stripes_clip_fillet_and_wrap() {
+        let d = Domain2D {
+            u_min: -55.,
+            u_max: 55.,
+            v_min: -45.,
+            v_max: 45.,
+        };
+        let outer = [[-55., -45.], [55., -45.], [55., 45.], [-55., 45.]];
+        let web = 1.5;
+        for stripes in [2, 3, 4] {
+            let spec = GridSpec {
+                shape: CellShape::IsometricCube,
+                cube_style: CubeStyle::Stepped,
+                cube_stripes: stripes,
+                center_origin: true,
+                size: 6.,
+                web,
+                corner_radius: 0.15,
+                ..Default::default()
+            };
+            assert!(spec.is_stepped_cube());
+            assert!(spec.supports_corner_radius());
+            assert!(spec.supports_corner_style());
+            assert!(spec.centered_motif());
+            assert!(!spec.supports_edge_fade());
+
+            let cells = generate_cells(d, &spec, 1.5);
+            let cube: Vec<&CellCandidate> = cells
+                .iter()
+                .filter(|c| {
+                    c.lattice
+                        .is_some_and(|l| !l.parity && l.row == 0 && l.col == 0)
+                })
+                .collect();
+            // 3 inner rhombuses (4-gons) + 3*(stripes - 1) concentric L-chevron frames (6-gons).
+            assert_eq!(cube.len(), 3 * stripes, "stripes={stripes}");
+            let quads = cube.iter().filter(|c| c.vertices.len() == 4).count();
+            let l_frames = cube.iter().filter(|c| c.vertices.len() == 6).count();
+            assert_eq!(quads, 3);
+            assert_eq!(l_frames, 3 * (stripes - 1));
+            for c in &cube {
+                assert!(poly_area2(&c.vertices) > 0., "strictly CCW");
+                assert!(
+                    point_in_poly2(&c.vertices, c.center),
+                    "stripes={stripes}: center {:?} must lie strictly inside polygon",
+                    c.center
+                );
+            }
+
+            // Exact uniform `web` clearance between every pair of neighboring openings.
+            let mut min_gap = f64::INFINITY;
+            for i in 0..cells.len() {
+                for j in (i + 1)..cells.len() {
+                    let a = &cells[i];
+                    let b = &cells[j];
+                    if dist_sq2(a.center, b.center)
+                        > (a.outer_radius + b.outer_radius + web * 2.0).powi(2)
+                    {
+                        continue;
+                    }
+                    for &p in &a.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&b.vertices, p));
+                    }
+                    for &p in &b.vertices {
+                        min_gap = min_gap.min(dist_to_poly_edges2(&a.vertices, p));
+                    }
+                }
+            }
+            assert!(
+                (min_gap - web).abs() < 1e-6,
+                "stripes={stripes}: min_gap={min_gap} vs web={web}"
+            );
+
+            // Clipping (including non-convex L-frame splits) + filleting preserve valid arc outlines.
+            for clip in [CellClip::Snap, CellClip::Free] {
+                let s = GridSpec { clip, ..spec };
+                let mut clipped =
+                    clip_cells_to_boundary(cells.clone(), &outer, &[], &s, 1.5, false);
+                assert!(!clipped.is_empty());
+                apply_corner_radius(&mut clipped, &s);
+                assert!(
+                    clipped
+                        .iter()
+                        .all(|c| !c.arc_outline.is_empty() && cell_area(c) > 0.),
+                    "stripes={stripes}, clip={clip:?}: expected rounded arc outlines"
+                );
+            }
+        }
+
+        // Seamless 360-degree cylinder periodicity.
+        let w = TAU * 45.;
+        let cyl = Domain2D {
+            u_min: -w * 0.5,
+            u_max: w * 0.5,
+            v_min: 0.,
+            v_max: 60.,
+        };
+        let rect = [
+            [cyl.u_min, cyl.v_min],
+            [cyl.u_max, cyl.v_min],
+            [cyl.u_max, cyl.v_max],
+            [cyl.u_min, cyl.v_max],
+        ];
+        let spec = GridSpec {
+            shape: CellShape::IsometricCube,
+            cube_style: CubeStyle::Stepped,
+            cube_stripes: 3,
             wrap_width: Some(w),
             ..Default::default()
         };

@@ -1,6 +1,6 @@
 # Pattern Grid
 
-SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0.2.0`。支持 18 种基础图案与 70+ 内置变体风格：正多边形（默认六边形，3–16 边）、方形（Classic 经典/2–8 根编织条纹、Pinwheel、Lattice、Tumbled、Deco、Fretwork、Tic-Tac-Toe、Sudoku、Mosaic、Kite、Bowtie）、菱形（Classic 0° 滚花、Interlaced、Plaid、Pinwheel、Chevron、Bracketed、Weave、Twill）、三角形（Classic、Pinwheel、Hex Split、Aperture、Swirl）、圆形（方格/六角排布可选星形/圆形间隙孔 Gap holes）、同心圆（Classic、Spider Web、Wormhole、Twisted）、槽孔（圆端/方端砖纹、Weave、Lattice 及圆角）、条纹（Classic、Chevron、Wave、Wave Opposed，适用于瓶盖防滑棱与百叶格栅）、四叶草（Clover，支持 Classic、Lattice、Petal、Blossom、Moroccan、Rosette 精确圆弧）、青海波（Seigaiha，Classic 2–6 圈同心扇弧、Flame、Fountain、Plume）、七宝纹（Shippo，Classic、Double、Interlocking、Jali、Swirl 精确圆弧）、组子（Kumiko，Classic、Crystal）、笼目（Kagome，Classic、Aperture、Pinwheel、Star、Shutter）、等轴立方体（Isometric Cube，每面支持 1–8 根平行条纹）、Y 形人字纹（Y-Chevron，Classic、Pinwheel、Star、Arrow）、冰裂纹（Ice Ray，Classic 经典斜格支持 2–8 根平行条纹与加粗主筋、Orthogonal 正交 L 形窗格、Mondrian 递归矩形格）、Voronoi（Classic、CVT、Manhattan L1、Weighted Power）与叶脉（Leaf Vein，Classic、Foliage、Palm）。其中正多边形/圆形/槽孔/四叶草的 **Layout** 支持六角、方形、斐波那契螺旋（Fibonacci）与渐变（Gradient），圆形/正多边形还支持有机紧排（Packed）。图案可用于切除、凸起或独立实体，支持多选面、贴合或直投、无缝跨折弯、整体保留或精确圆弧边缘裁剪。
+SolidCraft 的 Rust 命令插件，入口为 `apply`，接口为 `craft:plugin@0.2.0`。支持 18 种基础图案与 75+ 内置变体风格：正多边形（默认六边形，3–16 边）、方形（Classic 经典/2–8 根编织条纹、Pinwheel、Lattice、Tumbled、Deco、Fretwork、Tic-Tac-Toe、Sudoku、Mosaic、Kite、Bowtie）、菱形（Classic 0° 滚花、Interlaced、Plaid、Pinwheel、Chevron、Bracketed、Weave、Twill）、三角形（Classic、Pinwheel、Hex Split、Aperture、Swirl）、圆形（方格/六角排布可选星形/圆形间隙孔 Gap holes）、同心圆（Classic、Spider Web、Wormhole、Twisted）、槽孔（圆端/方端砖纹、Weave、Lattice 及圆角）、条纹（Classic、Chevron、Wave、Wave Opposed，适用于瓶盖防滑棱与百叶格栅）、四叶草（Clover，支持 Classic、Lattice、Petal、Blossom、Moroccan、Rosette 精确圆弧）、青海波（Seigaiha，Classic 2–6 圈同心扇弧、Flame、Fountain、Plume）、七宝纹（Shippo，Classic、Double、Interlocking、Jali、Swirl 精确圆弧）、组子（Kumiko，Classic、Crystal）、笼目（Kagome，Classic、Aperture、Pinwheel、Star、Shutter）、等轴立方体（Isometric Cube，支持 Classic 每面 1–8 根平行条纹、Shaded 三阶光影、Hollow 镂空嵌套、Beveled 倒角切面、Stepped 阶梯叠层）、Y 形人字纹（Y-Chevron，Classic、Pinwheel、Star、Arrow）、冰裂纹（Ice Ray，Classic 经典斜格支持 2–8 根平行条纹与加粗主筋、Orthogonal 正交 L 形窗格、Mondrian 递归矩形格）、Voronoi（Classic、CVT、Manhattan L1、Weighted Power）与叶脉（Leaf Vein，Classic、Foliage、Palm）。其中正多边形/圆形/槽孔/四叶草的 **Layout** 支持六角、方形、斐波那契螺旋（Fibonacci）与渐变（Gradient），圆形/正多边形还支持有机紧排（Packed）。图案可用于切除、凸起或独立实体，支持多选面、贴合或直投、无缝跨折弯、整体保留或精确圆弧边缘裁剪。
 
 ## 同心圆
 
@@ -36,13 +36,15 @@ Windows 下双击仓库根目录的 `build.cmd` 即可构建并生成 `pattern-g
 
 ```powershell
 .\build.cmd --no-pause
+.\build.cmd --dev --no-pause
 ```
 
-脚本使用 PATH 中的 Cargo，并在有 rustup 时准备 `wasm32-unknown-unknown` 目标。构建成功后，脚本用 Windows 自带的 `tar.exe` 在项目根目录生成 `pattern-grid.zip`。以下命令可以手动构建插件文件。仓库的 `Cargo.lock` 固定了依赖版本。
+脚本使用 PATH 中的 Cargo，并在有 rustup 时准备 `wasm32-unknown-unknown` 目标。构建成功后，脚本用 Windows 自带的 `tar.exe` 在项目根目录生成 `pattern-grid.zip`。`--dev` 选项使用 `wasm-dev` 配置（`opt-level = 1`、关闭 LTO、开启增量编译）以加速本地迭代；默认构建仍使用完整 `release` + fat LTO 配置。以下命令可以手动构建插件文件。仓库的 `Cargo.lock` 固定了依赖版本。
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo run --release --locked -p xtask
+cargo run --release --locked -p xtask -- --dev
 ```
 
 `xtask` 和插件 WASM 都使用 `release` 配置构建。`xtask` 按 `wit/plugin.wit` 将优化后的核心模块封装为 WebAssembly 组件并校验，再更新根目录的 `pattern-grid.wasm` 和 `target/pattern-grid` 下的插件文件。在 SolidCraft 中可选择根目录的 `pattern-grid.zip` 安装。ZIP 内部结构如下。

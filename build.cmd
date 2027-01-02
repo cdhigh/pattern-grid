@@ -1,6 +1,12 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 set "status=1"
+set "no_pause=0"
+set "xtask_args="
+for %%A in (%*) do (
+    if /i "%%~A"=="--no-pause" set "no_pause=1"
+    if /i "%%~A"=="--dev" set "xtask_args=-- --dev"
+)
 pushd "%~dp0" || goto done
 
 where cargo.exe >nul 2>&1
@@ -15,7 +21,7 @@ if not errorlevel 1 (
     if errorlevel 1 goto leave
 )
 
-cargo run --release --locked -p xtask
+cargo run --release --locked -p xtask %xtask_args%
 set "status=%errorlevel%"
 if not "%status%"=="0" goto leave
 
@@ -41,5 +47,5 @@ if exist "%archive%" del /q "%archive%"
 popd
 :done
 if not "%status%"=="0" echo Build failed. See the output above. 1>&2
-if /i not "%~1"=="--no-pause" pause
+if "%no_pause%"=="0" pause
 exit /b %status%

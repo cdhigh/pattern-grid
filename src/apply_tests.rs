@@ -249,7 +249,7 @@ impl Runtime for Model {
                 json!({"sketch":id,"created_sketch":created})
             }
             "solid.emboss" | "solid.extrude" if self.fail => json!({"error":"invalid solid"}),
-            "solid.extrude" if self.fail_boolean_extrudes > 0 => {
+            "solid.emboss" | "solid.extrude" if self.fail_boolean_extrudes > 0 => {
                 self.fail_boolean_extrudes -= 1;
                 let id = self.commands.len() as u64;
                 let pos = self.marker.unwrap_or(self.timeline.len());
@@ -260,9 +260,14 @@ impl Runtime for Model {
                 if let Some(m) = self.marker.as_mut() {
                     *m += 1;
                 }
+                let msg = if cmd == "solid.emboss" {
+                    "emboss: a profile could not be applied to the face: the operation failed: SMLib boolean: operation: solidcore: SmApiBoolean: boolean::merge::p4::manifold_boolean: the intersection loop is left open across the cut"
+                } else {
+                    "SMLib boolean: operation: solidcore: SmApiBoolean: boolean::merge::p4::manifold_boolean: the intersection loop is left open across the cut"
+                };
                 json!({
                     "feature": id,
-                    "error": "SMLib boolean: operation: solidcore: SmApiBoolean: boolean::merge::p4::manifold_boolean: the intersection loop is left open across the cut"
+                    "error": msg
                 })
             }
             "solid.emboss" | "solid.extrude" => {
@@ -455,6 +460,7 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         "triangle_style",
         "kagome_style",
         "kumiko_style",
+        "cube_style",
         "y_chevron_style",
         "voronoi_style",
         "concentric_style",
@@ -1205,6 +1211,51 @@ fn manifest_fits_solidcraft_limits_and_matches_params() {
         .unwrap();
         assert_eq!(km.to_form_map().get("kumiko_style"), Some(&json!(style)));
     }
+    for (style, expected_stripes) in [("classic", 1), ("shaded", 2), ("stepped", 3)] {
+        let ic = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","cube_style":style})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(ic.to_form_map().get("cube_style"), Some(&json!(style)));
+        assert_eq!(
+            ic.to_form_map().get("stripes"),
+            Some(&json!(expected_stripes))
+        );
+    }
+    for style in ["hollow", "beveled"] {
+        let ic = crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","cube_style":style,"cube_ratio":0.65})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(ic.to_form_map().get("cube_style"), Some(&json!(style)));
+        assert_eq!(ic.to_form_map().get("cube_ratio"), Some(&json!(0.65)));
+        assert!(ic.to_form_map().get("stripes").is_none());
+        assert!(
+            crate::params::Params::parse(
+                &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","cube_style":style,"size":0.5})
+                    .to_string(),
+            )
+            .is_err()
+        );
+    }
+    for style in ["shaded", "stepped"] {
+        assert!(
+            crate::params::Params::parse(
+                &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","cube_style":style,"stripes":1})
+                    .to_string(),
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        crate::params::Params::parse(
+            &json!({"faces":[{"body":"A","index":1}],"shape":"isometric_cube","cube_style":"unknown"})
+                .to_string(),
+        )
+        .is_err()
+    );
     assert!(
         crate::params::Params::parse(
             &json!({"faces":[{"body":"A","index":1}],"shape":"kumiko","kumiko_style":"crystal","size":0.5})
@@ -1892,6 +1943,33 @@ fn recovers_from_smlib_boolean_failure_via_micro_nudge_and_binary_split() {
     assert_eq!(m2.count("solid.extrude"), 4);
     assert_eq!(m2.count("timeline.delete"), 2);
     assert!(m2.timeline.iter().all(|f| f.get("error").is_none()));
+
+    // 3. Cylinder `solid.emboss` (e.g. Shaded isometric cube) also recovers from SMLib
+    //    boolean failures via micro-nudge + binary split, including in preview mode.
+    let mut m3 = Model {
+        mixed: true,
+        fail_boolean_extrudes: 1,
+        ..Default::default()
+    };
+    let out3 = apply(
+        &mut m3,
+        json!({
+            "faces":[{"body":"A","name":"wall"}],
+            "shape":"isometric_cube","cube_style":"shaded","depth":2.0,"preview":true
+        }),
+    );
+    assert_eq!(out3["ok"], true);
+    assert!(out3["total_cells"].as_u64().unwrap() > 0);
+    assert_eq!(m3.count("solid.emboss"), 2);
+    assert_eq!(m3.count("timeline.delete"), 1);
+    let embosses: Vec<&Value> = m3
+        .commands
+        .iter()
+        .filter_map(|(c, v)| (c == "solid.emboss").then_some(v))
+        .collect();
+    let e0 = embosses[0]["depth"].as_f64().unwrap();
+    let e1 = embosses[1]["depth"].as_f64().unwrap();
+    assert!((e1 - e0 - 0.013).abs() < 1e-4, "e0={e0} e1={e1}");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "pattern-grid"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2024"
 publish = false
 
@@ -17,6 +17,13 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+[profile.wasm-dev]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+incremental = true
 
 [workspace]
 members = ["xtask"]

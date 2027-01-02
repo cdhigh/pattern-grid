@@ -352,6 +352,20 @@ impl Params {
                 ));
             }
         };
+        let cube_style = match choice("cube_style", "classic") {
+            "classic" => CubeStyle::Classic,
+            "shaded" => CubeStyle::Shaded,
+            "hollow" => CubeStyle::Hollow,
+            "beveled" => CubeStyle::Beveled,
+            "stepped" => CubeStyle::Stepped,
+            _ => {
+                return Err(invalid(
+                    "cube_style",
+                    "must be \"classic\", \"shaded\", \"hollow\", \"beveled\", or \"stepped\"",
+                ));
+            }
+        };
+        let cube_ratio = num("cube_ratio", 0.5, 0.15, 0.85)?;
         let y_chevron_style = match choice("y_chevron_style", "classic") {
             "classic" => YChevronStyle::Classic,
             "pinwheel" => YChevronStyle::Pinwheel,
@@ -404,6 +418,10 @@ impl Params {
             3.
         } else if shape == CellShape::Square && square_style == SquareStyle::Deco {
             4.
+        } else if shape == CellShape::IsometricCube && cube_style == CubeStyle::Shaded {
+            2.
+        } else if shape == CellShape::IsometricCube && cube_style == CubeStyle::Stepped {
+            3.
         } else {
             1.
         };
@@ -572,6 +590,34 @@ impl Params {
                 "Deco square requires at least 2 stripes.",
             ));
         }
+        if shape == CellShape::IsometricCube
+            && matches!(cube_style, CubeStyle::Shaded | CubeStyle::Stepped)
+            && cube_stripes < 2
+        {
+            let label = if cube_style == CubeStyle::Shaded {
+                "Shaded"
+            } else {
+                "Stepped"
+            };
+            return Err(invalid(
+                "stripes",
+                format!("{label} isometric cube requires at least 2 stripes."),
+            ));
+        }
+        if shape == CellShape::IsometricCube
+            && matches!(cube_style, CubeStyle::Hollow | CubeStyle::Beveled)
+            && size < 1.0 - 1e-9
+        {
+            let label = if cube_style == CubeStyle::Hollow {
+                "Hollow"
+            } else {
+                "Beveled"
+            };
+            return Err(invalid(
+                "size",
+                format!("Cell size must be at least 1.0 mm for {label} isometric cube."),
+            ));
+        }
         if ((shape == CellShape::Square && square_style == SquareStyle::Classic)
             || (shape == CellShape::IceRay && ice_style == IceStyle::Classic))
             && cube_stripes > 1
@@ -707,6 +753,8 @@ impl Params {
             kagome_style,
             kagome_ratio,
             kumiko_style,
+            cube_style,
+            cube_ratio,
             y_chevron_style,
             voronoi_style,
             concentric_style,
@@ -878,6 +926,13 @@ impl Params {
             KumikoStyle::Classic => "classic",
             KumikoStyle::Crystal => "crystal",
         };
+        let cube_style = match self.grid.cube_style {
+            CubeStyle::Classic => "classic",
+            CubeStyle::Shaded => "shaded",
+            CubeStyle::Hollow => "hollow",
+            CubeStyle::Beveled => "beveled",
+            CubeStyle::Stepped => "stepped",
+        };
         let y_chevron_style = match self.grid.y_chevron_style {
             YChevronStyle::Classic => "classic",
             YChevronStyle::Pinwheel => "pinwheel",
@@ -957,7 +1012,12 @@ impl Params {
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::IsometricCube => {
-                m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                m.insert("cube_style".into(), json!(cube_style));
+                if matches!(self.grid.cube_style, CubeStyle::Hollow | CubeStyle::Beveled) {
+                    m.insert("cube_ratio".into(), json!(self.grid.cube_ratio));
+                } else {
+                    m.insert("stripes".into(), json!(self.grid.cube_stripes));
+                }
                 m.insert("size".into(), json!(self.grid.size));
             }
             CellShape::IceRay => {

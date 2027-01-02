@@ -341,7 +341,7 @@ fn poly_centroid_x(poly: &[Vec2]) -> f64 {
 /// Pre-compensate circumferential `u` coordinates of a cylinder slice around its
 /// area centroid so SolidCraft's tangent-plane `arcsin((u - cx) / r)` projection
 /// lands every vertex back at its true arc-length coordinate `u`.
-fn prewarp_cylinder_u(poly: &mut [Vec2], radius: f64) {
+pub(crate) fn prewarp_cylinder_u(poly: &mut [Vec2], radius: f64) {
     if poly.len() < 3 || radius <= 1e-3 {
         return;
     }
@@ -361,16 +361,19 @@ fn prewarp_cylinder_u(poly: &mut [Vec2], radius: f64) {
     poly.copy_from_slice(&warped);
 }
 
-/// Split cylinder cells whose circumferential span exceeds `max_span` into
-/// vertical slices distributed across two disjoint emboss batches so SolidCraft's
-/// per-profile tangent-plane projection never stretches wide profiles across
-/// adjacent ribs or clips depth prematurely. Returns `None` when every cell is
-/// already narrow enough for a single emboss pass.
+/// Split cylinder cells whose circumferential span exceeds the safe single-pass
+/// arc span (`1.15 * radius`) into vertical slices (`<= 0.65 * radius`)
+/// distributed across two disjoint emboss batches so SolidCraft's per-profile
+/// tangent-plane projection never stretches wide profiles across adjacent ribs
+/// or clips depth prematurely. Cut planes avoid polygon apex vertices so
+/// overlapping slices never create grazing apex slivers in SMLib booleans.
+/// Returns `None` when every cell fits cleanly in a single emboss pass.
 pub(crate) fn split_wide_for_cylinder(
     cells: &[CellCandidate],
     radius: f64,
 ) -> Option<(Vec<CellCandidate>, Vec<CellCandidate>)> {
-    let max_span = (0.65 * radius).max(1.0);
+    let slice_span = (0.65 * radius).max(1.0);
+    let trigger_span = (1.15 * radius).max(1.0);
     let cell_u_span = |c: &CellCandidate| -> f64 {
         if !c.arc_outline.is_empty() {
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -392,7 +395,7 @@ pub(crate) fn split_wide_for_cylinder(
             }
         }
     };
-    if !cells.iter().any(|c| cell_u_span(c) > max_span) {
+    if !cells.iter().any(|c| cell_u_span(c) > trigger_span) {
         return None;
     }
 
@@ -400,7 +403,7 @@ pub(crate) fn split_wide_for_cylinder(
     let mut batch2 = Vec::new();
     for cell in cells {
         let span = cell_u_span(cell);
-        if span <= max_span {
+        if span <= slice_span {
             batch1.push(cell.clone());
             continue;
         }
@@ -419,24 +422,57 @@ pub(crate) fn split_wide_for_cylinder(
         }
         let b = bounds(&base_poly);
         let actual_span = b.u_max - b.u_min;
-        if actual_span <= max_span {
+        if actual_span <= slice_span {
             batch1.push(cell.clone());
             continue;
         }
-        let k = (actual_span / max_span).ceil().max(2.) as usize;
+        let mut k = (actual_span / slice_span).ceil().max(2.) as usize;
+        let vertex_clearance = |u: f64| -> f64 {
+            base_poly
+                .iter()
+                .map(|p| (p[0] - u).abs())
+                .fold(f64::INFINITY, f64::min)
+        };
+        // Avoid slicing a symmetric polygon (e.g. rhombus/diamond) straight
+        // through its top/bottom apexes at k = 2.
+        if k == 2 {
+            let mid = b.u_min + 0.5 * actual_span;
+            let ov2 = (0.15_f64).min(0.5 * actual_span * 0.15);
+            if vertex_clearance(mid) < ov2 + 0.25 {
+                k = 3;
+            }
+        }
         let step = actual_span / k as f64;
         let overlap = (0.15_f64).min(step * 0.15);
+        let mut cuts = Vec::with_capacity(k - 1);
+        for j in 1..k {
+            let base_cut = b.u_min + j as f64 * step;
+            let mut best_cut = base_cut;
+            let mut best_clr = vertex_clearance(base_cut);
+            if best_clr < overlap + 0.20 {
+                let max_shift = ((slice_span - step).max(0.0) * 0.45).min(step * 0.22);
+                for frac in [-1.0, 1.0, -0.5, 0.5] {
+                    let cand = base_cut + frac * max_shift;
+                    let clr = vertex_clearance(cand);
+                    if clr > best_clr {
+                        best_clr = clr;
+                        best_cut = cand;
+                    }
+                }
+            }
+            cuts.push(best_cut);
+        }
         for j in 0..k {
             let mut pieces = vec![base_poly.clone()];
             if j > 0 {
-                let lo = b.u_min + j as f64 * step - overlap;
+                let lo = cuts[j - 1] - overlap;
                 pieces = pieces
                     .into_iter()
                     .flat_map(|p| split_poly_half_plane(&p, [-1., 0.], -lo))
                     .collect();
             }
             if j + 1 < k {
-                let hi = b.u_min + (j + 1) as f64 * step + overlap;
+                let hi = cuts[j] + overlap;
                 pieces = pieces
                     .into_iter()
                     .flat_map(|p| split_poly_half_plane(&p, [1., 0.], hi))
@@ -640,6 +676,413 @@ struct HalfPlane {
     rhs: f64,
 }
 
+#[inline]
+fn cross2(a: Vec2, b: Vec2) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+#[inline]
+fn bbox_overlap(a: Domain2D, b: Domain2D, eps: f64) -> bool {
+    a.u_max >= b.u_min - eps
+        && a.u_min <= b.u_max + eps
+        && a.v_max >= b.v_min - eps
+        && a.v_min <= b.v_max + eps
+}
+
+fn segs_intersect_or_touch(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
+    if a0[0].max(a1[0]) < b0[0].min(b1[0]) - 1e-7
+        || b0[0].max(b1[0]) < a0[0].min(a1[0]) - 1e-7
+        || a0[1].max(a1[1]) < b0[1].min(b1[1]) - 1e-7
+        || b0[1].max(b1[1]) < a0[1].min(a1[1]) - 1e-7
+    {
+        return false;
+    }
+    let d1 = sub2(a1, a0);
+    let d2 = sub2(b1, b0);
+    let l1 = len2(d1);
+    let l2 = len2(d2);
+    if l1 <= 1e-9 || l2 <= 1e-9 {
+        return false;
+    }
+    let denom = cross2(d1, d2);
+    let r = sub2(b0, a0);
+    if denom.abs() > 1e-10 * l1 * l2 {
+        let t = cross2(r, d2) / denom;
+        let u = cross2(r, d1) / denom;
+        let et = 1e-7 / l1;
+        let eu = 1e-7 / l2;
+        return t >= -et && t <= 1.0 + et && u >= -eu && u <= 1.0 + eu;
+    }
+    if cross2(r, d1).abs() > 1e-6 * l1 {
+        return false;
+    }
+    let inv = 1.0 / (l1 * l1);
+    let t0 = dot2(r, d1) * inv;
+    let t1 = dot2(sub2(b1, a0), d1) * inv;
+    t0.max(t1) >= -1e-7 / l1 && t0.min(t1) <= 1.0 + 1e-7 / l1
+}
+
+fn polys_intersect(a: &[Vec2], b: &[Vec2]) -> bool {
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    if a.iter().any(|&p| point_in_poly2(b, p)) || b.iter().any(|&p| point_in_poly2(a, p)) {
+        return true;
+    }
+    for (a0, a1) in edges2(a) {
+        for (b0, b1) in edges2(b) {
+            if segs_intersect_or_touch(a0, a1, b0, b1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn split_poly_edges(src: &[Vec2], against: &[Vec2]) -> Vec<(Vec2, Vec2)> {
+    let mut out = Vec::with_capacity(src.len() * 2);
+    let mut ts = Vec::with_capacity(8);
+    for (p0, p1) in edges2(src) {
+        let d1 = sub2(p1, p0);
+        let l1 = len2(d1);
+        if l1 <= 1e-9 {
+            continue;
+        }
+        let p_min_x = p0[0].min(p1[0]) - 1e-6;
+        let p_max_x = p0[0].max(p1[0]) + 1e-6;
+        let p_min_y = p0[1].min(p1[1]) - 1e-6;
+        let p_max_y = p0[1].max(p1[1]) + 1e-6;
+        let eps_t = 1e-7 / l1;
+        ts.clear();
+        ts.push(0.0);
+        ts.push(1.0);
+        for (q0, q1) in edges2(against) {
+            if q0[0].max(q1[0]) < p_min_x
+                || q0[0].min(q1[0]) > p_max_x
+                || q0[1].max(q1[1]) < p_min_y
+                || q0[1].min(q1[1]) > p_max_y
+            {
+                continue;
+            }
+            let d2 = sub2(q1, q0);
+            let l2 = len2(d2);
+            if l2 <= 1e-9 {
+                continue;
+            }
+            let denom = cross2(d1, d2);
+            let r = sub2(q0, p0);
+            if denom.abs() > 1e-10 * l1 * l2 {
+                let t = cross2(r, d2) / denom;
+                let u = cross2(r, d1) / denom;
+                let eps_u = 1e-7 / l2;
+                if t >= -eps_t && t <= 1.0 + eps_t && u >= -eps_u && u <= 1.0 + eps_u {
+                    let tc = t.clamp(0.0, 1.0);
+                    if tc > eps_t && tc < 1.0 - eps_t {
+                        ts.push(tc);
+                    }
+                }
+            } else if cross2(r, d1).abs() <= 1e-6 * l1 {
+                let inv = 1.0 / (l1 * l1);
+                let t0 = dot2(r, d1) * inv;
+                let t1 = dot2(sub2(q1, p0), d1) * inv;
+                if t0 > eps_t && t0 < 1.0 - eps_t {
+                    ts.push(t0);
+                }
+                if t1 > eps_t && t1 < 1.0 - eps_t {
+                    ts.push(t1);
+                }
+            }
+        }
+        ts.sort_by(|x, y| x.total_cmp(y));
+        let mut prev_t = ts[0];
+        let mut prev_p = p0;
+        for &t in &ts[1..] {
+            if t - prev_t <= eps_t {
+                continue;
+            }
+            let cur_p = if t >= 1.0 - eps_t {
+                p1
+            } else {
+                [p0[0] + d1[0] * t, p0[1] + d1[1] * t]
+            };
+            if dist_sq2(prev_p, cur_p) > 1e-12 {
+                out.push((prev_p, cur_p));
+                prev_t = t;
+                prev_p = cur_p;
+            }
+        }
+    }
+    out
+}
+
+fn on_boundary_dir(poly: &[Vec2], s: Vec2, e: Vec2) -> Option<Vec2> {
+    let mid = [(s[0] + e[0]) * 0.5, (s[1] + e[1]) * 0.5];
+    let d_seg = sub2(e, s);
+    let l_seg = len2(d_seg);
+    if l_seg <= 1e-9 {
+        return None;
+    }
+    for (q0, q1) in edges2(poly) {
+        if dist_sq2(mid, closest_on_segment2(q0, q1, mid)) <= 1e-10 {
+            let d_edge = sub2(q1, q0);
+            let l_edge = len2(d_edge);
+            if l_edge > 1e-9 && cross2(d_seg, d_edge).abs() <= 1e-3 * l_seg * l_edge {
+                return Some(d_edge);
+            }
+        }
+    }
+    None
+}
+
+fn simplify_collinear_loop(pts: &mut Vec<Vec2>) {
+    let mut changed = true;
+    while changed && pts.len() >= 3 {
+        changed = false;
+        let n = pts.len();
+        let mut next = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = pts[(i + n - 1) % n];
+            let b = pts[i];
+            let c = pts[(i + 1) % n];
+            let ab = sub2(b, a);
+            let bc = sub2(c, b);
+            let lab = len2(ab);
+            let lbc = len2(bc);
+            if lab <= 1e-7
+                || (lbc > 1e-7 && cross2(ab, bc).abs() <= 1e-7 * lab * lbc && dot2(ab, bc) > 0.0)
+            {
+                changed = true;
+                continue;
+            }
+            next.push(b);
+        }
+        *pts = next;
+    }
+}
+
+/// Exact 2D boolean (`a ∩ b` when `!subtract`, `a \ b` when `subtract`) on simple CCW polygons.
+/// Returns zero or more simple CCW outer loops.
+fn poly_boolean(a: &[Vec2], b: &[Vec2], subtract: bool) -> Vec<Vec<Vec2>> {
+    if a.len() < 3 || b.len() < 3 {
+        return if subtract && a.len() >= 3 {
+            vec![a.to_vec()]
+        } else {
+            vec![]
+        };
+    }
+    if !bbox_overlap(bounds(a), bounds(b), 1e-6) {
+        return if subtract { vec![a.to_vec()] } else { vec![] };
+    }
+
+    let a_segs = split_poly_edges(a, b);
+    let b_segs = split_poly_edges(b, a);
+
+    let mut raw_edges: Vec<(Vec2, Vec2)> = Vec::with_capacity(a_segs.len() + b_segs.len());
+    for (s, e) in a_segs {
+        let keep = if let Some(b_dir) = on_boundary_dir(b, s, e) {
+            let same = dot2(sub2(e, s), b_dir) > 0.0;
+            if subtract { !same } else { same }
+        } else {
+            let mid = [(s[0] + e[0]) * 0.5, (s[1] + e[1]) * 0.5];
+            let in_b = point_in_poly2(b, mid);
+            if subtract { !in_b } else { in_b }
+        };
+        if keep {
+            raw_edges.push((s, e));
+        }
+    }
+    for (s, e) in b_segs {
+        if on_boundary_dir(a, s, e).is_some() {
+            continue;
+        }
+        let mid = [(s[0] + e[0]) * 0.5, (s[1] + e[1]) * 0.5];
+        if point_in_poly2(a, mid) {
+            if subtract {
+                raw_edges.push((e, s));
+            } else {
+                raw_edges.push((s, e));
+            }
+        }
+    }
+    if raw_edges.len() < 3 {
+        return vec![];
+    }
+
+    let weld_sq = 1e-10; // (1e-5 mm)^2
+    let mut verts: Vec<Vec2> = Vec::with_capacity(raw_edges.len());
+    let mut intern = |p: Vec2| -> usize {
+        if let Some(idx) = verts.iter().position(|&v| dist_sq2(v, p) <= weld_sq) {
+            idx
+        } else {
+            let idx = verts.len();
+            verts.push(p);
+            idx
+        }
+    };
+    let mut edges: Vec<(usize, usize)> = Vec::with_capacity(raw_edges.len());
+    for (s, e) in raw_edges {
+        let u = intern(s);
+        let v = intern(e);
+        if u == v {
+            continue;
+        }
+        if let Some(rev) = edges.iter().position(|&(a, b)| a == v && b == u) {
+            edges.swap_remove(rev);
+        } else {
+            edges.push((u, v));
+        }
+    }
+    if edges.len() < 3 {
+        return vec![];
+    }
+
+    let mut out_adj: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
+    for (ei, &(u, _)) in edges.iter().enumerate() {
+        out_adj[u].push(ei);
+    }
+    let mut used = vec![false; edges.len()];
+    let mut loops = Vec::new();
+    for start_e in 0..edges.len() {
+        if used[start_e] {
+            continue;
+        }
+        let (start_v, mut cur) = edges[start_e];
+        used[start_e] = true;
+        let mut prev = start_v;
+        let mut loop_pts = vec![verts[start_v]];
+        let mut closed = false;
+        for _ in 0..=edges.len() {
+            if cur == start_v {
+                closed = true;
+                break;
+            }
+            loop_pts.push(verts[cur]);
+            let in_dir = sub2(verts[cur], verts[prev]);
+            let mut best_e = None;
+            let mut best_ang = f64::NEG_INFINITY;
+            for &ei in &out_adj[cur] {
+                if used[ei] {
+                    continue;
+                }
+                let nxt = edges[ei].1;
+                let out_dir = sub2(verts[nxt], verts[cur]);
+                let ang = cross2(in_dir, out_dir).atan2(dot2(in_dir, out_dir));
+                if ang > best_ang {
+                    best_ang = ang;
+                    best_e = Some(ei);
+                }
+            }
+            let Some(next_e) = best_e else {
+                break;
+            };
+            used[next_e] = true;
+            prev = cur;
+            cur = edges[next_e].1;
+        }
+        if closed && loop_pts.len() >= 3 {
+            simplify_collinear_loop(&mut loop_pts);
+            if loop_pts.len() >= 3 && poly_area2(&loop_pts) > 1e-8 {
+                loops.push(loop_pts);
+            }
+        }
+    }
+    loops
+}
+
+/// Build convex forbidden inset strips and circumscribed reflex-corner caps for a non-convex
+/// CCW outer boundary so cells are clipped cleanly without infinite half-plane overshoot.
+fn concave_forbidden_zones(
+    planes: &[HalfPlane],
+    margin: f64,
+) -> (Vec<(Vec<Vec2>, Domain2D)>, Vec<Vec2>) {
+    let mut zones = Vec::with_capacity(planes.len() * 2);
+    let mut reflex_verts = Vec::new();
+    for hp in planes {
+        let m = (dot2(hp.a, hp.normal) - hp.rhs).max(0.0);
+        if m > 1e-6 {
+            let n = hp.normal;
+            let strip = vec![
+                hp.a,
+                hp.b,
+                [hp.b[0] - n[0] * m, hp.b[1] - n[1] * m],
+                [hp.a[0] - n[0] * m, hp.a[1] - n[1] * m],
+            ];
+            if poly_area2(&strip) > 1e-8 {
+                let b = bounds(&strip);
+                zones.push((strip, b));
+            }
+        }
+    }
+    let n = planes.len();
+    for i in 0..n {
+        let hp_prev = &planes[(i + n - 1) % n];
+        let hp_curr = &planes[i];
+        if dist_sq2(hp_prev.b, hp_curr.a) > 1e-6 {
+            continue;
+        }
+        let t0 = [-hp_prev.normal[1], hp_prev.normal[0]];
+        let t1 = [-hp_curr.normal[1], hp_curr.normal[0]];
+        let cr = cross2(t0, t1);
+        if cr < -1e-5 {
+            let v = hp_curr.a;
+            reflex_verts.push(v);
+            let m_prev = (dot2(hp_prev.a, hp_prev.normal) - hp_prev.rhs).max(0.0);
+            let m_curr = (dot2(hp_curr.a, hp_curr.normal) - hp_curr.rhs).max(0.0);
+            let r_cap = m_prev.min(m_curr).max(margin.max(0.0));
+            if r_cap > 1e-6 {
+                let u1 = [-hp_curr.normal[0], -hp_curr.normal[1]];
+                let u0 = [-hp_prev.normal[0], -hp_prev.normal[1]];
+                let beta = (-cr).atan2(dot2(t0, t1)).clamp(1e-4, PI - 1e-4);
+                let segs = ((beta / (PI / 6.0)).ceil() as usize).clamp(1, 6);
+                let a_start = u1[1].atan2(u1[0]);
+                let dtheta = beta / segs as f64;
+                let r_mid = r_cap / (0.5 * dtheta).cos();
+                let mut cap = Vec::with_capacity(segs + 3);
+                cap.push(v);
+                cap.push([v[0] + r_cap * u1[0], v[1] + r_cap * u1[1]]);
+                for k in 0..segs {
+                    let ang = a_start + (k as f64 + 0.5) * dtheta;
+                    let (s, c) = ang.sin_cos();
+                    cap.push([v[0] + r_mid * c, v[1] + r_mid * s]);
+                }
+                cap.push([v[0] + r_cap * u0[0], v[1] + r_cap * u0[1]]);
+                if poly_area2(&cap) > 1e-8 {
+                    let b = bounds(&cap);
+                    zones.push((cap, b));
+                }
+            }
+        }
+    }
+    (zones, reflex_verts)
+}
+
+fn clip_poly_concave(
+    poly_in: &[Vec2],
+    outer: &[Vec2],
+    forbidden: &[(Vec<Vec2>, Domain2D)],
+) -> Vec<Vec<Vec2>> {
+    let oriented = ccw(poly_in);
+    let mut pieces = poly_boolean(oriented.as_ref(), outer, false);
+    if pieces.is_empty() {
+        return pieces;
+    }
+    for (f_poly, f_bbox) in forbidden {
+        let mut next = Vec::with_capacity(pieces.len());
+        for p in pieces {
+            if bbox_overlap(bounds(&p), *f_bbox, 1e-6) {
+                next.extend(poly_boolean(&p, f_poly, true));
+            } else {
+                next.push(p);
+            }
+        }
+        pieces = next;
+        if pieces.is_empty() {
+            break;
+        }
+    }
+    pieces
+}
+
 /// Snap long straight edges to lattice lines. Short segments on a curved outline
 /// retain their original inset so circles are not dented by the snapping.
 fn half_planes(
@@ -661,22 +1104,28 @@ fn half_planes(
             py = lattice.pitch_y;
         }
     }
-    if spec.centered_motif() {
+    if let Some(anchor) = spec.anchor_uv {
+        if spec.is_striped_square() {
+            px = py;
+        }
+        reference = anchor;
+    } else if spec.centered_motif() {
         let d = bounds(poly);
         reference = [(d.u_min + d.u_max) * 0.5, (d.v_min + d.v_max) * 0.5];
     } else if spec.is_striped_square() {
         px = py;
         let d = bounds(poly);
-        reference = spec.anchor_uv.unwrap_or([
+        reference = [
             if skip_x {
                 0.
             } else {
                 (d.u_min + d.u_max) * 0.5
             },
             (d.v_min + d.v_max) * 0.5,
-        ]);
+        ];
     }
     let snap = spec.clip == CellClip::Snap
+        && !(spec.shape == CellShape::Clover && !spec.is_styled_clover())
         && !spec.is_fibonacci()
         && !spec.is_gradient()
         && !spec.is_packed()
@@ -689,8 +1138,22 @@ fn half_planes(
             spec.shape,
             CellShape::Voronoi | CellShape::IceRay | CellShape::LeafVein | CellShape::Concentric
         );
-    let mut planes = Vec::with_capacity(poly.len());
-    for (a, b) in edges2(poly) {
+    let n_poly = poly.len();
+    let mut reflex = vec![false; n_poly];
+    for i in 0..n_poly {
+        let prev = poly[(i + n_poly - 1) % n_poly];
+        let curr = poly[i];
+        let next = poly[(i + 1) % n_poly];
+        let e0 = sub2(curr, prev);
+        let e1 = sub2(next, curr);
+        let l0 = len2(e0);
+        let l1 = len2(e1);
+        if l0 > 1e-8 && l1 > 1e-8 && cross2(e0, e1) < -1e-5 * l0 * l1 {
+            reflex[i] = true;
+        }
+    }
+    let mut planes = Vec::with_capacity(n_poly);
+    for (i, (a, b)) in edges2(poly).enumerate() {
         let [dx, dy] = sub2(b, a);
         let len = dx.hypot(dy);
         if len < 1e-8 {
@@ -701,24 +1164,11 @@ fn half_planes(
             continue;
         }
         let mut rhs = dot2(a, normal) - margin;
-        if snap && len >= px.min(py) * 0.55 {
+        let touches_reflex = reflex[i] || reflex[(i + 1) % n_poly];
+        if snap && !touches_reflex && len >= px.min(py) * 0.55 {
             let [x, y] = rot2(normal, -radians(spec.angle_deg));
             let origin = dot2(reference, normal);
-            let max_snap = if spec.is_rosette_clover()
-                || spec.is_styled_slot()
-                || spec.is_twill_diamond()
-                || spec.is_shutter_kagome()
-                || spec.is_swirl_triangle()
-                || spec.is_flame_seigaiha()
-                || spec.is_fountain_seigaiha()
-                || spec.is_plume_seigaiha()
-                || spec.is_styled_y_chevron()
-                || (spec.shape == CellShape::Shippo && spec.shippo_style == ShippoStyle::Swirl)
-            {
-                (spec.size + spec.web) * 0.24
-            } else {
-                f64::INFINITY
-            };
+            let max_snap = (spec.size + spec.web) * 0.24;
             let snap_line = |step: f64, pitch: f64| {
                 let k = ((rhs - origin + 1e-6) / step).floor();
                 let line = origin + k * step;
@@ -944,6 +1394,15 @@ pub fn clip_cells_to_boundary(
         }
     }
     let planes = half_planes(&poly, &candidates, spec, margin, skip_x);
+    let (concave_forbidden, reflex_verts) = if !convex && !skip_x {
+        concave_forbidden_zones(&planes, margin)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let max_inset = planes
+        .iter()
+        .map(|hp| (dot2(hp.a, hp.normal) - hp.rhs).max(0.0))
+        .fold(margin.max(0.0), f64::max);
     let hole_margin = margin - 1e-3;
     let clear = |center: Vec2, vertices: &[Vec2]| {
         holes.iter().all(|h| {
@@ -1226,6 +1685,14 @@ pub fn clip_cells_to_boundary(
             (eff * 0.10).clamp(0.05, 0.22),
             (eff * 0.22).clamp(0.10, 0.45),
         )
+    } else if spec.is_hollow_cube() || spec.is_beveled_cube() {
+        let r = spec.cube_ratio.clamp(0.15, 0.85);
+        let eff = (spec.size * r.min(1. - r)).max(0.15);
+        (
+            (eff * eff * 0.25).max(0.05),
+            (eff * 0.08).clamp(0.04, 0.22),
+            (eff * 0.16).clamp(0.08, 0.45),
+        )
     } else if spec.shape == CellShape::IsometricCube && spec.cube_stripes > 1 {
         let eff = spec.size / spec.cube_stripes.clamp(1, 8) as f64;
         (
@@ -1278,14 +1745,65 @@ pub fn clip_cells_to_boundary(
             }
         } else {
             let b = outer_bbox.unwrap();
-            inside = cell.check_points().iter().all(|&p| {
-                p[0] >= b.u_min
-                    && p[0] <= b.u_max
-                    && p[1] >= b.v_min
-                    && p[1] <= b.v_max
-                    && point_in_poly2(&poly, p)
-                    && !poly_edge_within_dist2(&poly, p, hole_margin)
-            });
+            let pts = cell.check_points();
+            inside = point_in_poly2(&poly, cell.center)
+                && !poly_edge_within_dist2(&poly, cell.center, hole_margin)
+                && pts.iter().all(|&p| {
+                    p[0] >= b.u_min
+                        && p[0] <= b.u_max
+                        && p[1] >= b.v_min
+                        && p[1] <= b.v_max
+                        && point_in_poly2(&poly, p)
+                        && !poly_edge_within_dist2(&poly, p, hole_margin)
+                });
+            if inside && !skip_x && !pts.is_empty() {
+                let cb = if cell.kind == CellKind::Circle {
+                    let cr = cell.diameter * 0.5;
+                    Domain2D {
+                        u_min: cell.center[0] - cr,
+                        u_max: cell.center[0] + cr,
+                        v_min: cell.center[1] - cr,
+                        v_max: cell.center[1] + cr,
+                    }
+                } else {
+                    bounds(pts)
+                };
+                let intrudes_outer = poly.iter().any(|&v| {
+                    v[0] >= cb.u_min - hole_margin.max(0.) - 1e-4
+                        && v[0] <= cb.u_max + hole_margin.max(0.) + 1e-4
+                        && v[1] >= cb.v_min - hole_margin.max(0.) - 1e-4
+                        && v[1] <= cb.v_max + hole_margin.max(0.) + 1e-4
+                }) && if cell.kind == CellKind::Circle {
+                    poly_edge_within_dist2(
+                        &poly,
+                        cell.center,
+                        cell.diameter * 0.5 + hole_margin.max(0.) + 1e-4,
+                    )
+                } else {
+                    poly.iter().any(|&v| point_in_poly2(pts, v))
+                        || edges2(pts).any(|(a0, a1)| {
+                            edges2(&poly).any(|(b0, b1)| segs_intersect_or_touch(a0, a1, b0, b1))
+                        })
+                };
+                let intrudes_forbidden = spec.clip != CellClip::Whole
+                    && cell.kind != CellKind::Clover
+                    && concave_forbidden.iter().any(|(fp, fb)| {
+                        bbox_overlap(cb, *fb, 1e-4)
+                            && if cell.kind == CellKind::Circle {
+                                point_in_poly2(fp, cell.center)
+                                    || poly_edge_within_dist2(
+                                        fp,
+                                        cell.center,
+                                        cell.diameter * 0.5 + 1e-4,
+                                    )
+                            } else {
+                                polys_intersect(pts, fp)
+                            }
+                    });
+                if intrudes_outer || intrudes_forbidden {
+                    inside = false;
+                }
+            }
         }
         let holes_clear = clear(cell.center, cell.check_points());
         if inside && holes_clear {
@@ -1318,12 +1836,107 @@ pub fn clip_cells_to_boundary(
             {
                 continue;
             }
-            let near = r + margin + 0.5;
+            let near = r + max_inset + 0.5;
             for hp in &planes {
                 if dist_sq2(cell.center, closest_on_segment2(hp.a, hp.b, cell.center))
                     <= near * near
                 {
                     crossing.push(hp);
+                }
+            }
+            if !skip_x {
+                let near_reflex = reflex_verts
+                    .iter()
+                    .any(|&v| dist_sq2(v, cell.center) <= near * near);
+                let arc_safe = !near_reflex
+                    && exact_arc_loop(&cell).is_some()
+                    && (crossing.len() == 1
+                        || (crossing.len() == 2
+                            && (dist_sq2(crossing[0].b, crossing[1].a) <= 1e-6
+                                || dist_sq2(crossing[1].b, crossing[0].a) <= 1e-6)));
+                if !arc_safe {
+                    let base = if let Some(arcs) = exact_arc_loop(&cell) {
+                        sample_arc_outline(&arcs)
+                    } else {
+                        convex_polygon(&mut cell)
+                    };
+                    let mut pieces = clip_poly_concave(&base, &poly, &concave_forbidden);
+                    if pieces.is_empty() {
+                        continue 'cell;
+                    }
+                    if !holes_clear {
+                        for h in &holes {
+                            let mut next = Vec::new();
+                            for p in pieces {
+                                if p.is_empty() || !h.overlaps(bounds(&p)) {
+                                    next.push(p);
+                                    continue;
+                                }
+                                let pt = interior_point(&p);
+                                let (q, mut normal, d2) = h.closest_edge(pt);
+                                if !point_in_poly2(&h.poly, pt) && d2 > 1e-12 {
+                                    let d = d2.sqrt();
+                                    normal = sub2(pt, q).map(|v| v / d);
+                                }
+                                next.extend(split_poly_half_plane(
+                                    &p,
+                                    normal.map(|x| -x),
+                                    -(dot2(q, normal) + margin),
+                                ));
+                            }
+                            pieces = next;
+                            if pieces.is_empty() {
+                                continue 'cell;
+                            }
+                        }
+                    }
+                    let (c_area_min, c_edge_min, c_r_min) = if spec.is_gradient()
+                        || spec.is_packed()
+                        || (spec.edge_fade > 1e-4 && spec.supports_edge_fade())
+                    {
+                        let sz = cell.diameter;
+                        (
+                            (PI * (sz * 0.5) * (sz * 0.5) * 0.05).max(0.02),
+                            (sz * 0.08).clamp(0.02, 0.22),
+                            (sz * 0.06).clamp(0.05, 0.45),
+                        )
+                    } else {
+                        (area_min, edge_min, r_min)
+                    };
+                    let tol = (margin - 0.15).max(0.);
+                    let valid = |p| {
+                        (point_in_poly2(&poly, p)
+                            || (tol == 0. && poly_edge_within_dist2(&poly, p, 1e-3)))
+                            && !poly_edge_within_dist2(&poly, p, tol)
+                    };
+                    for mut piece in pieces {
+                        if !clean_polygon(&mut piece, c_area_min, c_edge_min, c_r_min) {
+                            continue;
+                        }
+                        let center = interior_point(&piece);
+                        if !valid(center) || !piece.iter().copied().all(valid) {
+                            continue;
+                        }
+                        if !clear(center, &piece) {
+                            continue;
+                        }
+                        let mut part = cell.clone();
+                        part.kind = CellKind::FreePoly;
+                        part.center = center;
+                        part.sides = 0;
+                        part.angle_deg = 0.;
+                        part.slot_half_len = 0.;
+                        part.outer_radius = radius_sq(&piece, center).sqrt();
+                        part.check_points.clear();
+                        part.arc_outline = if spec.shape == CellShape::LeafVein {
+                            super::leaf_vein::refit_clipped(&piece, spec.size, spec.web)
+                        } else {
+                            vec![]
+                        };
+                        part.vertices = piece;
+                        out.push(part);
+                    }
+                    continue 'cell;
                 }
             }
         }
@@ -1337,6 +1950,8 @@ pub fn clip_cells_to_boundary(
             || spec.is_interlaced_diamond()
             || spec.is_chevron_diamond()
             || spec.is_bracketed_diamond()
+            || spec.is_hollow_cube()
+            || spec.is_stepped_cube()
             || spec.is_manhattan_voronoi()
         {
             let mut pieces = vec![convex_polygon(&mut cell)];
@@ -1940,5 +2555,393 @@ mod tests {
         }
         // Narrow cells on a large cylinder should not split.
         assert!(split_wide_for_cylinder(&clipped, 80.0).is_none());
+
+        // Shaded isometric cube top rhombus (~15.85 mm wide) stays unsplit on r = 21..24 mm
+        // cylinders instead of slicing through its symmetric top/bottom apexes.
+        for r_cyl in [21.0_f64, 24.0_f64] {
+            let w_cyl = TAU * r_cyl;
+            let dom = Domain2D {
+                u_min: -w_cyl * 0.5,
+                u_max: w_cyl * 0.5,
+                v_min: 0.,
+                v_max: 30.,
+            };
+            let rect_cyl = [
+                [-w_cyl * 0.5, 0.],
+                [w_cyl * 0.5, 0.],
+                [w_cyl * 0.5, 30.],
+                [-w_cyl * 0.5, 30.],
+            ];
+            let s_shaded = GridSpec {
+                shape: CellShape::IsometricCube,
+                cube_style: CubeStyle::Shaded,
+                cube_stripes: 2,
+                size: 6.0,
+                web: 1.5,
+                wrap_width: Some(w_cyl),
+                ..Default::default()
+            };
+            let c_shaded = clip_cells_to_boundary(
+                generate_cells(dom, &s_shaded, 1.5),
+                &rect_cyl,
+                &[],
+                &s_shaded,
+                1.5,
+                true,
+            );
+            assert!(
+                split_wide_for_cylinder(&c_shaded, r_cyl).is_none(),
+                "r={r_cyl}: shaded cube should stay in a single emboss pass"
+            );
+        }
+
+        // When a symmetric rhombus genuinely exceeds 1.15 * r (where k=2 would bisect its
+        // top/bottom apexes), split_wide_for_cylinder bumps to k=3 so no cut hits an apex.
+        let r_small = 14.0;
+        let big_rhombus = CellCandidate {
+            kind: CellKind::FreePoly,
+            center: [0., 6.],
+            outer_radius: 10.,
+            vertices: vec![[0., 0.], [9., 6.], [0., 12.], [-9., 6.]],
+            ..Default::default()
+        };
+        let (sb1, sb2) =
+            split_wide_for_cylinder(&[big_rhombus], r_small).expect("18 mm rhombus on r=14 splits");
+        assert_eq!(sb1.len(), 2, "outer left/right slices in batch1 (k=3)");
+        assert_eq!(sb2.len(), 1, "center slice containing apexes in batch2");
+    }
+
+    #[test]
+    fn concave_rib_preserves_cells_near_end_cap_and_both_sides_of_rib() {
+        // Exact 2D outline of Face 21 from `3d printer tool holder back cap.sc`
+        // (u = z in [1.5..88.0], v = x in [1.5..32.0], with 1.5 mm rib at v in [15.0..16.5], u in [1.5..82.0]).
+        let origin = [44.88717, 33.469629];
+        let to_uv = |z: f64, x: f64| [z - origin[0], x - origin[1]];
+        let face21 = vec![
+            to_uv(1.5, 1.5),
+            to_uv(88.0, 1.5),
+            to_uv(88.0, 32.0),
+            to_uv(1.5, 32.0),
+            to_uv(1.5, 16.5),
+            to_uv(82.0, 16.5),
+            to_uv(82.0, 15.0),
+            to_uv(1.5, 15.0),
+        ];
+        assert!(!is_convex_ccw2(&ccw(&face21)));
+        let spec = GridSpec {
+            shape: CellShape::Polygon,
+            dot_grid: DotGrid::Hexagonal,
+            sides: 6,
+            size: 6.0,
+            web: 1.5,
+            clip: CellClip::Snap,
+            anchor_uv: Some([0.0, 0.0]),
+            ..Default::default()
+        };
+        let raw = generate_cells(bounds(&face21), &spec, 1.5);
+        let kept = clip_cells_to_boundary(raw, &face21, &[], &spec, 1.5, false);
+
+        // Every cell must remain strictly inside face21 and >= margin - 0.15 from all edges.
+        let poly = ccw(&face21);
+        for c in &kept {
+            assert!(point_in_poly2(&poly, c.center));
+            assert!(!poly_edge_within_dist2(&poly, c.center, 1.35));
+            for &p in c.check_points() {
+                assert!(point_in_poly2(&poly, p));
+                assert!(
+                    !poly_edge_within_dist2(&poly, p, 1.35),
+                    "vertex {p:?} too close to boundary"
+                );
+            }
+        }
+
+        // Row 4 leftmost cell (around z=82.39, x=20.48) must NOT be chopped at z=83.5 by the rib end-cap.
+        let row4_left = kept
+            .iter()
+            .find(|c| {
+                let z = c.center[0] + origin[0];
+                let x = c.center[1] + origin[1];
+                z > 79.0 && z < 86.0 && x > 18.0 && x < 23.5
+            })
+            .expect("expected leftmost cell in row below top rib");
+        let b = bounds(&row4_left.vertices);
+        let z_span = b.u_max - b.u_min;
+        assert!(
+            z_span > 5.5,
+            "row 4 leftmost cell was truncated by rib end-cap: z=[{:.2}, {:.2}] (span {z_span:.2})",
+            b.u_min + origin[0],
+            b.u_max + origin[0]
+        );
+
+        // Row 3 (above top rib, x in [10.5..13.5]) must survive instead of being wiped out by opposing rib walls.
+        let row3_along_rib = kept
+            .iter()
+            .filter(|c| {
+                let z = c.center[0] + origin[0];
+                let x = c.center[1] + origin[1];
+                z < 82.0 && x > 10.5 && x < 14.0
+            })
+            .count();
+        assert!(
+            row3_along_rib >= 10,
+            "expected >=10 clipped half-hexagons above top rib, got {row3_along_rib}"
+        );
+
+        // Leftmost half-hexagon directly in front of the rib tip (z in [83.5..86.14], x around 14) must survive.
+        let rib_tip_cell = kept.iter().find(|c| {
+            let z = c.center[0] + origin[0];
+            let x = c.center[1] + origin[1];
+            z > 83.5 && z < 86.5 && x > 11.0 && x < 17.0
+        });
+        assert!(
+            rib_tip_cell.is_some(),
+            "expected half-hexagon in open gap past rib tip"
+        );
+    }
+
+    #[test]
+    fn concave_l_shape_and_whole_mode_respect_reflex_corner_and_preserve_straight_arcs() {
+        // L-shape: [0..50, 0..50] minus [20..50, 20..50] -> reflex corner at (20, 20).
+        let l_shape = vec![
+            [0., 0.],
+            [50., 0.],
+            [50., 20.],
+            [20., 20.],
+            [20., 50.],
+            [0., 50.],
+        ];
+        // Circle straddling the straight outer edge y=0 (far from reflex corner) preserves exact arcs.
+        let circ_spec = GridSpec {
+            shape: CellShape::Circle,
+            dot_grid: DotGrid::Square,
+            size: 6.0,
+            web: 1.5,
+            clip: CellClip::Free,
+            ..Default::default()
+        };
+        let edge_circle = build_single_cell([10.0, 2.0], &circ_spec, false);
+        let kept_circles =
+            clip_cells_to_boundary(vec![edge_circle], &l_shape, &[], &circ_spec, 1.5, false);
+        assert_eq!(kept_circles.len(), 1);
+        assert!(
+            !kept_circles[0].arc_outline.is_empty(),
+            "expected clipped circle along straight outer edge to preserve exact DXF arcs"
+        );
+
+        // Whole mode must reject a large hexagon straddling a thin rib even if all 6 vertices miss the rib.
+        let thin_rib = vec![
+            [0., 0.],
+            [40., 0.],
+            [40., 40.],
+            [0., 40.],
+            [0., 20.5],
+            [30., 20.5],
+            [30., 19.5],
+            [0., 19.5],
+        ];
+        let whole_spec = GridSpec {
+            shape: CellShape::Polygon,
+            sides: 6,
+            size: 12.0,
+            web: 1.5,
+            clip: CellClip::Whole,
+            ..Default::default()
+        };
+        let straddler = build_single_cell([15., 20.], &whole_spec, false);
+        let kept_whole =
+            clip_cells_to_boundary(vec![straddler], &thin_rib, &[], &whole_spec, 1.5, false);
+        assert!(
+            kept_whole.is_empty(),
+            "whole mode must not keep a cell straddling a thin rib"
+        );
+    }
+
+    #[test]
+    fn weave_diamond_does_not_oversnap_internal_rib_wall() {
+        // Exact 2D outline of Face 5 from `3d printer tool holder back cap.sc`
+        // (u = z in [1.5..88.0], v = x in [33.5..67.0], rib at v in [52.0..53.5], u in [1.5..82.0]).
+        let face5 = vec![
+            [1.5, 33.5],
+            [88.0, 33.5],
+            [88.0, 67.0],
+            [1.5, 67.0],
+            [1.5, 53.5],
+            [82.0, 53.5],
+            [82.0, 52.0],
+            [1.5, 52.0],
+        ];
+        let spec = GridSpec {
+            shape: CellShape::Diamond,
+            diamond_style: DiamondStyle::Weave,
+            diamond_ratio: 0.5,
+            size: 6.0,
+            web: 1.5,
+            clip: CellClip::Snap,
+            center_origin: true,
+            ..Default::default()
+        };
+        let raw = generate_cells(bounds(&face5), &spec, 1.5);
+        let kept = clip_cells_to_boundary(raw, &face5, &[], &spec, 1.5, false);
+        // Below the rib (x > 53.5, z < 80), cells must reach right up to x = 55.0 (margin = 1.5),
+        // rather than leaving a ~5.8 mm solid block from snapping the reflex-adjacent rib edge.
+        let min_x_below_rib = kept
+            .iter()
+            .filter(|c| c.center[0] < 80.0 && c.center[1] > 53.5)
+            .flat_map(|c| c.check_points().iter().map(|p| p[1]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            min_x_below_rib <= 55.2,
+            "expected cells below rib to reach margin x=55.0, got min_x={min_x_below_rib:.2}"
+        );
+    }
+
+    #[test]
+    fn pinwheel_and_all_diamond_styles_do_not_oversnap_coplanar_outer_edges() {
+        let origin = [44.88717, 33.469629];
+        let to_uv = |z: f64, x: f64| [z - origin[0], x - origin[1]];
+        let face5 = vec![
+            to_uv(1.5, 33.5),
+            to_uv(88.0, 33.5),
+            to_uv(88.0, 67.0),
+            to_uv(1.5, 67.0),
+            to_uv(1.5, 53.5),
+            to_uv(82.0, 53.5),
+            to_uv(82.0, 52.0),
+            to_uv(1.5, 52.0),
+        ];
+        for style in [
+            DiamondStyle::Classic,
+            DiamondStyle::Interlaced,
+            DiamondStyle::Plaid,
+            DiamondStyle::Pinwheel,
+            DiamondStyle::Chevron,
+            DiamondStyle::Bracketed,
+            DiamondStyle::Weave,
+            DiamondStyle::Twill,
+        ] {
+            let spec = GridSpec {
+                shape: CellShape::Diamond,
+                diamond_style: style,
+                size: 6.0,
+                web: 1.5,
+                clip: CellClip::Snap,
+                anchor_uv: Some([0.0, 0.0]),
+                ..Default::default()
+            };
+            let raw = generate_cells(bounds(&face5), &spec, 1.5);
+            let kept = clip_cells_to_boundary(raw, &face5, &[], &spec, 1.5, false);
+            let min_z = kept
+                .iter()
+                .flat_map(|c| c.check_points().iter().map(|p| p[0] + origin[0]))
+                .fold(f64::INFINITY, f64::min);
+            let max_z = kept
+                .iter()
+                .flat_map(|c| c.check_points().iter().map(|p| p[0] + origin[0]))
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                min_z <= 5.5,
+                "{style:?}: right edge oversnapped, min_z={min_z:.2}"
+            );
+            assert!(
+                max_z >= 84.0,
+                "{style:?}: left edge oversnapped, max_z={max_z:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn triangle_classic_keeps_compact_margins_on_coplanar_faces() {
+        let origin = [44.88717, 33.469629];
+        let to_uv = |z: f64, x: f64| [z - origin[0], x - origin[1]];
+        let face21 = vec![
+            to_uv(1.5, 1.5),
+            to_uv(88.0, 1.5),
+            to_uv(88.0, 32.0),
+            to_uv(1.5, 32.0),
+            to_uv(1.5, 16.5),
+            to_uv(82.0, 16.5),
+            to_uv(82.0, 15.0),
+            to_uv(1.5, 15.0),
+        ];
+        let spec = GridSpec {
+            shape: CellShape::Triangle,
+            triangle_style: TriangleStyle::Classic,
+            size: 6.0,
+            web: 1.5,
+            clip: CellClip::Snap,
+            anchor_uv: Some([0.0, 0.0]),
+            ..Default::default()
+        };
+        let raw = generate_cells(bounds(&face21), &spec, 1.5);
+        let kept = clip_cells_to_boundary(raw, &face21, &[], &spec, 1.5, false);
+        let min_x = kept
+            .iter()
+            .flat_map(|c| c.check_points().iter().map(|p| p[1] + origin[1]))
+            .fold(f64::INFINITY, f64::min);
+        let min_z = kept
+            .iter()
+            .flat_map(|c| c.check_points().iter().map(|p| p[0] + origin[0]))
+            .fold(f64::INFINITY, f64::min);
+        let max_z = kept
+            .iter()
+            .flat_map(|c| c.check_points().iter().map(|p| p[0] + origin[0]))
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            min_x <= 3.5,
+            "top edge of Triangle Classic oversnapped: min_x={min_x:.2}"
+        );
+        assert!(
+            min_z <= 3.5,
+            "right edge of Triangle Classic oversnapped: min_z={min_z:.2}"
+        );
+        assert!(
+            max_z >= 85.5,
+            "left edge of Triangle Classic oversnapped: max_z={max_z:.2}"
+        );
+    }
+
+    #[test]
+    fn clover_classic_hexagonal_keeps_whole_rows_without_snap_cropping() {
+        let origin = [44.88717, 33.469629];
+        let to_uv = |z: f64, x: f64| [z - origin[0], x - origin[1]];
+        let face5 = vec![
+            to_uv(1.5, 33.5),
+            to_uv(88.0, 33.5),
+            to_uv(88.0, 67.0),
+            to_uv(1.5, 67.0),
+            to_uv(1.5, 53.5),
+            to_uv(82.0, 53.5),
+            to_uv(82.0, 52.0),
+            to_uv(1.5, 52.0),
+        ];
+        let spec = GridSpec {
+            shape: CellShape::Clover,
+            clover_style: CloverStyle::Classic,
+            dot_grid: DotGrid::Hexagonal,
+            size: 6.0,
+            web: 1.5,
+            clip: CellClip::Snap,
+            anchor_uv: Some([0.0, 0.0]),
+            ..Default::default()
+        };
+        let raw = generate_cells(bounds(&face5), &spec, 1.5);
+        let kept = clip_cells_to_boundary(raw, &face5, &[], &spec, 1.5, false);
+        // Channel 3 (x in [33.5..52.0]) must keep BOTH staggered rows (x ≈ 38.15 and x ≈ 42.83).
+        let row_r1 = kept
+            .iter()
+            .filter(|c| (c.center[1] + origin[1] - 38.15).abs() < 0.5)
+            .count();
+        let row_r2 = kept
+            .iter()
+            .filter(|c| (c.center[1] + origin[1] - 42.83).abs() < 0.5)
+            .count();
+        assert!(
+            row_r1 >= 8,
+            "expected >=8 staggered clovers in r=+1 row, got {row_r1}"
+        );
+        assert!(
+            row_r2 >= 8,
+            "expected >=8 clovers in r=+2 row, got {row_r2}"
+        );
     }
 }

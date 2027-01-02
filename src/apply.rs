@@ -56,12 +56,13 @@ fn is_boolean_failure(err: &Error) -> bool {
     matches!(
         err,
         Error::CommandFailed(f)
-            if f.command == "solid.extrude"
+            if matches!(f.command.as_str(), "solid.extrude" | "solid.emboss")
                 && (f.reason.contains("SMLib boolean")
                     || f.reason.contains("SmApiBoolean")
                     || f.reason.contains("manifold_boolean")
                     || f.reason.contains("certified_vertex_gaps")
-                    || f.reason.contains("stage_failed"))
+                    || f.reason.contains("stage_failed")
+                    || f.reason.contains("a profile could not be applied to the face"))
     )
 }
 
@@ -274,12 +275,14 @@ fn apply_feature(
             }
         }
     } else {
-        let depth = p.depth.min(plan.max_emboss_depth.unwrap_or(f64::INFINITY));
-        if depth < p.depth {
+        let max_d = plan.max_emboss_depth.unwrap_or(f64::INFINITY);
+        let base_depth = p.depth.min(max_d);
+        if base_depth < p.depth {
             host.warn(&format!(
-                "Clamping emboss depth to {depth:.2}mm to stay below cylinder radius."
+                "Clamping emboss depth to {base_depth:.2}mm to stay below cylinder radius."
             ))
         }
+        let depth = (base_depth + depth_nudge).min(max_d);
         feature(
             host,
             ids,
@@ -561,7 +564,9 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
             }
             let op_ref = (multi && !op.emboss).then_some(&op);
             let is_extrude = (multi && !op.emboss) || p.straight || data.plan.kind == Kind::Plane;
-            let can_recover = is_extrude
+            let is_cyl_emboss =
+                !is_extrude && !data.plan.full_turn_bands && data.plan.kind == Kind::Cylinder;
+            let can_recover = (is_extrude || is_cyl_emboss)
                 && !p.invert
                 && p.mode != PatternMode::NewBody
                 && op_ref.is_none_or(|o| o.circular_pattern.is_none() && o.revolve.is_none());
@@ -596,11 +601,12 @@ fn generate_pattern(host: &mut Host, p: &Params) -> Result<Generated> {
                     // imperceptible 23 um plane shift + 13 um depth nudge, then fall back
                     // to binary splitting if individual cells still collide.
                     let nudged_plane = nudge_plane(op.plane, 0.023, 0.017);
-                    let depth_nudge = if !p.raised && p.extent == DepthExtent::Distance {
-                        0.013
-                    } else {
-                        0.0
-                    };
+                    let depth_nudge =
+                        if is_cyl_emboss || (!p.raised && p.extent == DepthExtent::Distance) {
+                            0.013
+                        } else {
+                            0.0
+                        };
                     let recovered = match try_emit_batch(
                         host,
                         p,

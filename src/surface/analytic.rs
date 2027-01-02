@@ -497,6 +497,49 @@ pub(super) fn split_wide_cylinder_emboss(plan: &mut Plan, p: &Params) {
     };
     let r = meta.radius;
     let Some((batch1, batch2)) = crate::cells::split_wide_for_cylinder(&plan.cells, r) else {
+        // Moderately wide straight-edge profiles (`0.45 * r < span <= 1.15 * r`)
+        // stay in a single emboss pass without overlapping batches; prewarp `u`
+        // so SolidCraft's tangent-plane `arcsin` lands vertices at exact arc length.
+        let mut warped_any = false;
+        for c in &mut plan.cells {
+            if !c.arc_outline.is_empty() || c.vertices.len() < 3 {
+                continue;
+            }
+            let (lo_u, hi_u) = bounds(c.vertices.iter().map(|pt| pt[0]));
+            if hi_u - lo_u > 0.45 * r {
+                crate::cells::prewarp_cylinder_u(&mut c.vertices, r);
+                let (lo_u2, hi_u2) = bounds(c.vertices.iter().map(|pt| pt[0]));
+                let (lo_v2, hi_v2) = bounds(c.vertices.iter().map(|pt| pt[1]));
+                c.center = [0.5 * (lo_u2 + hi_u2), 0.5 * (lo_v2 + hi_v2)];
+                c.outer_radius = c
+                    .vertices
+                    .iter()
+                    .map(|&pt| len2(sub2(pt, c.center)))
+                    .fold(0_f64, f64::max);
+                c.check_points.clear();
+                warped_any = true;
+            }
+        }
+        if warped_any {
+            let max_half_u = plan
+                .cells
+                .iter()
+                .map(|c| {
+                    let pts = c.check_points();
+                    if pts.is_empty() {
+                        c.outer_radius
+                    } else {
+                        let (lo_u, hi_u) = bounds(pts.iter().map(|pt| pt[0]));
+                        (c.center[0] - lo_u).max(hi_u - c.center[0])
+                    }
+                })
+                .fold(0_f64, f64::max);
+            let mut max_emboss_depth = (r * 0.8 - 0.15).max(0.1);
+            if meta.convex != p.raised && max_half_u > 0. {
+                max_emboss_depth = max_emboss_depth.min((r - max_half_u - 0.25).max(0.1));
+            }
+            plan.max_emboss_depth = Some(max_emboss_depth);
+        }
         return;
     };
     let surface = |[u, v]: Vec2| {
@@ -523,6 +566,13 @@ pub(super) fn split_wide_cylinder_emboss(plan: &mut Plan, p: &Params) {
         }
         best
     };
+    let near_seam = |u: f64| -> bool {
+        if !meta.full {
+            return false;
+        }
+        let half_turn = PI * r;
+        u.abs() < 0.5 || (u.abs() - half_turn).abs() < 0.5
+    };
     let d = plan.domain;
     let lo = d.v_min;
     let hi = d.v_max;
@@ -530,10 +580,15 @@ pub(super) fn split_wide_cylinder_emboss(plan: &mut Plan, p: &Params) {
     let mut best_clear = 0.;
     if meta.full && p.margin >= 0.25 && hi - lo > 0.5 {
         let v_bot = lo + (p.margin * 0.5).min((hi - lo) * 0.15);
-        let c_bot = point_clearance([0., v_bot], &batch1);
-        if c_bot > 0.15 {
-            best_uv = Some([0., v_bot]);
-            best_clear = c_bot;
+        // Probe 90 deg from the +rad / -rad axial seams so SolidCraft's cylinder
+        // emboss never rejects the face pick point as lying on a seam.
+        for u_cand in [0.5 * PI * r, -0.5 * PI * r, 0.25 * PI * r] {
+            let c_bot = point_clearance([u_cand, v_bot], &batch1);
+            if c_bot > 0.15 {
+                best_uv = Some([u_cand, v_bot]);
+                best_clear = c_bot;
+                break;
+            }
         }
     }
     if best_uv.is_none() {
@@ -547,6 +602,9 @@ pub(super) fn split_wide_cylinder_emboss(plan: &mut Plan, p: &Params) {
             let v = v0 + (v1 - v0) * (iv as f64 / 8.);
             for iu in 0..=8 {
                 let u = u0 + (u1 - u0) * (iu as f64 / 8.);
+                if near_seam(u) {
+                    continue;
+                }
                 let c = point_clearance([u, v], &batch1);
                 if c > best_clear {
                     best_clear = c;
